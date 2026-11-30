@@ -315,6 +315,38 @@ test('a display needs a screen, and caption values are positive integers', () =>
   );
 });
 
+test('a screen-less body may keep a bare caption removal, but not an anims or a caption', () => {
+  const none = resolveBody('none');
+  // Closing a caption on a screen body writes `{ caption: null }`; switching to
+  // a voice-only body must not then refuse the character for holding it.
+  const removed = resolveBody('none', { display: { caption: null } });
+  assert.equal(displayProblem(removed), null);
+  assert.equal(crossProblem(removed), null);
+  assert.equal(bodyProblem(removed), null);
+
+  // An absent caption is the same removal.
+  assert.equal(displayProblem({ ...none, display: { caption: undefined } }), null);
+
+  // Anything that would actually draw still needs the glass.
+  assert.match(displayProblem({ ...none, display: { anims: 'pet' } }) ?? '', /screen/);
+  assert.match(
+    displayProblem({ ...none, display: { caption: { lines: 2, maxChars: 40 } } }) ?? '',
+    /screen/,
+  );
+});
+
+test('caption values are bounded the way the preview route reads them', () => {
+  const pet = row();
+  assert.match(
+    displayProblem({ ...pet, display: { caption: { lines: 5, maxChars: 40 } } }) ?? '',
+    /lines must be a whole number from 1 to 4/,
+  );
+  assert.match(
+    displayProblem({ ...pet, display: { caption: { lines: 2, maxChars: 201 } } }) ?? '',
+    /maxChars must be a whole number from 10 to 200/,
+  );
+});
+
 test('caption null removes the caption and keeps the animation', () => {
   const pet = row();
   const display = { anims: 'pet', caption: null };
