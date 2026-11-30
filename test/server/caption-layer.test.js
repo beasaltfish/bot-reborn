@@ -18,6 +18,7 @@ function rig() {
   const clock = new FakeClock();
   /** @type {import('../../server/pet/frames.js').FramePick[]} */ const sent = [];
   /** @type {{ base: Buffer | null, size: { w: number, h: number }, lines: string[] }[]} */ const renders = [];
+  /** @type {string[]} */ const logged = [];
   const renderer = {
     /** @param {Buffer | null} base @param {{ w: number, h: number }} size @param {string[]} lines */
     render(base, size, lines) {
@@ -33,13 +34,14 @@ function rig() {
     after: clock.after,
     ttlMs: 1500,
     fps: 2,
+    log: (line) => logged.push(line),
   });
   /** What the last pick hands a screen of each size. */
   const shown = () => sent.map((pick) => [
     pick('320x240')?.toString() ?? 'none',
     pick('240x240')?.toString() ?? 'none',
   ]);
-  return { clock, sent, renders, layer, shown };
+  return { clock, sent, renders, logged, layer, shown };
 }
 
 test('set draws the caption over the latest frame, for every size, at once', async () => {
@@ -103,6 +105,11 @@ test('the caption stops by itself after the ttl and gives the frame back', async
 
   await r.clock.advance(2000);
   assert.equal(r.sent.length, 4, 'the band stays off');
+
+  // Already down, so a Brain that calls caption(null) every turn must not
+  // repaint the animation frame — the animator is feeding the screen already.
+  r.layer.clear();
+  assert.equal(r.sent.length, 4, 'a clear after the ttl changes nothing');
 });
 
 test('a frame still rendering when the next tick fires is not queued', async () => {
@@ -168,3 +175,150 @@ test('a render with no base frame still draws, and stop ends the band without dr
   await r.clock.advance(3000);
   assert.equal(r.sent.length, before, 'stop does not repaint');
 });
+
+test('clear while no caption is up sends nothing', async () => {
+  const r = rig();
+  r.layer.nextBase(() => buf('idle'));
+  r.layer.clear();
+  assert.equal(r.sent.length, 0, 'the animator already owns the screen');
+  assert.equal(r.layer.active, false);
+});
+
+/** A renderer that holds both sizes until the test lets them go. */
+function heldRenderer() {
+  /** @type {((jpeg: Buffer) => void)[]} */ const releases = [];
+  /** @type {{ w: number, h: number }[]} */ const rendered = [];
+  return {
+    releases,
+    rendered,
+    renderer: {
+      /** @param {Buffer | null} base @param {{ w: number, h: number }} size */
+      render(base, size) {
+        rendered.push(size);
+        return new Promise((resolve) => {
+          releases.push(() => resolve(buf(`late:${size.w}`)));
+        });
+      },
+    },
+  };
+}
+
+test('a render in flight when clear() runs never reaches the screen', async () => {
+  const clock = new FakeClock();
+  /** @type {import('../../server/pet/frames.js').FramePick[]} */ const sent = [];
+  const held = heldRenderer();
+  const layer = createCaptionLayer({
+    screen: (pick) => sent.push(pick),
+    sizes: SIZES,
+    renderer: held.renderer,
+    limits: LIMITS,
+    after: clock.after,
+    ttlMs: 5000,
+    fps: 2,
+  });
+
+  layer.nextBase(() => buf('base'));
+  layer.set('hi');
+  await clock.advance(0);
+  assert.equal(held.rendered.length, 2, 'a composite is in flight');
+
+  layer.clear();
+  assert.equal(sent.length, 1, 'the base frame went out once');
+  assert.equal(sent[0]('320x240')?.toString(), 'base');
+
+  held.releases.splice(0).forEach((release) => release());
+  await clock.advance(1000);
+  assert.equal(sent.length, 1, 'the stale caption frame is dropped, not sent late');
+});
+
+test('a render in flight when stop() runs never reaches the screen', async () => {
+  const clock = new FakeClock();
+  /** @type {import('../../server/pet/frames.js').FramePick[]} */ const sent = [];
+  const held = heldRenderer();
+  const layer = createCaptionLayer({
+    screen: (pick) => sent.push(pick),
+    sizes: SIZES,
+    renderer: held.renderer,
+    limits: LIMITS,
+    after: clock.after,
+    ttlMs: 5000,
+    fps: 2,
+  });
+
+  layer.nextBase(() => buf('base'));
+  layer.set('hi');
+  await clock.advance(0);
+
+  layer.stop();
+  held.releases.splice(0).forEach((release) => release());
+  await clock.advance(1000);
+  assert.equal(sent.length, 0, 'stop draws nothing, not even the frame in flight');
+});
+
+test('a second set drops the frame the first text was still drawing', async () => {
+  const clock = new FakeClock();
+  /** @type {import('../../server/pet/frames.js').FramePick[]} */ const sent = [];
+  const held = heldRenderer();
+  const layer = createCaptionLayer({
+    screen: (pick) => sent.push(pick),
+    sizes: SIZES,
+    renderer: held.renderer,
+    limits: LIMITS,
+    after: clock.after,
+    ttlMs: 5000,
+    fps: 2,
+  });
+
+  layer.set('one');
+  await clock.advance(0);
+  layer.set('two');
+  await clock.advance(0);
+  assert.equal(held.rendered.length, 4, 'both texts started their own renders');
+
+  held.releases.splice(0, 2).forEach((release) => release());
+  await clock.advance(0);
+  assert.equal(sent.length, 0, 'the first text never reached the screen');
+
+  held.releases.splice(0).forEach((release) => release());
+  await clock.advance(0);
+  assert.equal(sent.length, 1, 'only the current text is drawn');
+  assert.equal(sent[0]('320x240')?.toString(), 'late:320');
+});
+
+test('a renderer that rejects is logged once and gives the frame back', async () => {
+  const clock = new FakeClock();
+  /** @type {import('../../server/pet/frames.js').FramePick[]} */ const sent = [];
+  /** @type {string[]} */ const logged = [];
+  let calls = 0;
+  const renderer = {
+    render() {
+      calls += 1;
+      return Promise.reject(new Error('sharp is unhappy'));
+    },
+  };
+  const layer = createCaptionLayer({
+    screen: (pick) => sent.push(pick),
+    sizes: SIZES,
+    renderer,
+    limits: LIMITS,
+    after: clock.after,
+    ttlMs: 5000,
+    fps: 2,
+    log: (line) => logged.push(line),
+  });
+
+  layer.nextBase(() => buf('base'));
+  layer.set('hi');
+  await clock.advance(0);
+
+  assert.equal(calls, 2, 'both sizes were tried');
+  assert.deepEqual(logged, ['caption: sharp is unhappy']);
+  assert.equal(layer.active, false);
+  assert.equal(sent.length, 1, 'the base frame went out once');
+  assert.equal(sent[0]('320x240')?.toString(), 'base');
+
+  await clock.advance(3000);
+  assert.equal(calls, 2, 'no retry after the failure');
+  assert.equal(sent.length, 1);
+});
+

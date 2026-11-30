@@ -89,6 +89,9 @@ export function createCaptionLayer({
   }
 
   function clear() {
+    // Nothing is up: the animator already owns the screen. A Brain that clears
+    // after every turn must not repaint a raw frame over it.
+    if (!active) return;
     stopTimers();
     generation += 1;
     rendering = false;
