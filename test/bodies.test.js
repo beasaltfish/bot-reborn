@@ -35,6 +35,7 @@ test('a preset carries constraints and display, not persona or reply', () => {
   assert.equal('firmware' in pet, false);
   assert.ok(pet.constraints.some((line) => line.includes('Never write words')));
   assert.deepEqual(pet.channels, ['audio-in', 'audio-out', 'screen']);
+  assert.ok(pet.display);
   assert.equal(pet.display.anims, 'pet');
   assert.equal(PRESET_PERSONA.pet.startsWith(DEFAULT_PERSONA), true);
   assert.match(PRESET_PERSONA.pet, /golden retriever/);
@@ -58,6 +59,7 @@ test('resolveBody replaces tools, appends extra constraints, replaces display', 
   });
   assert.deepEqual(own.constraints.slice(0, base.constraints.length), base.constraints);
   assert.equal(own.constraints.at(-1), 'Speak like a pirate.');
+  assert.ok(own.display);
   assert.equal(own.display.anims, 'cat');
 });
 

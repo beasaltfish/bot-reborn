@@ -554,7 +554,10 @@ export function resolveBody(id, patch = {}) {
   // the next load.
   const display = patch.display === undefined ? base.display : patch.display;
 
-  const copy = structuredClone(base);
+  // The clone is read as a loose record because this is where the fields from
+  // the old shape are dropped: a typed `Body` no longer carries them, and a
+  // plugin body loaded before the migration might.
+  const copy = /** @type {any} */ (structuredClone(base));
   delete copy.triggers;
   delete copy.display;
   // Fields from the old shape: a plugin body loaded before the manifest

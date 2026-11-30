@@ -168,13 +168,21 @@ function withoutLines(constraints, lines) {
   return out;
 }
 
-/** Whether this body already says its reply is read aloud. */
+/**
+ * Whether this body already says its reply is read aloud.
+ * @param {any[]} constraints
+ * @returns {boolean}
+ */
 function saysSpoken(constraints) {
   return constraints.some((block) => typeof block === 'string'
     && (block.includes(RULES_SPOKEN) || block.includes(RULE_TAROT_SPOKEN)));
 }
 
-/** Whether this body already says it must not write words. */
+/**
+ * Whether this body already says it must not write words.
+ * @param {any[]} constraints
+ * @returns {boolean}
+ */
 function saysNoWords(constraints) {
   return constraints.some((block) => typeof block === 'string'
     && block.split('\n').includes(RULE_NO_WORDS));
@@ -233,9 +241,12 @@ export function buildSystemPrompt(cfg) {
   const id = body.template ?? body.id;
   const reply = cfg.reply ?? defaultReply(id);
   // A plugin body has no preset of its own, but `bodyFrom` builds it on the
-  // voice-only template, so the voice-only seed is its seed too.
+  // voice-only template, so the voice-only seed is its seed too. The table is
+  // read as a lookup that may miss: `id` is any body's name, and the fallback
+  // is the voice-only seed.
+  const presets = /** @type {Record<string, string | undefined>} */ (PRESET_PERSONA);
   const personaBlock = cfg.persona?.trim().slice(0, MAX_PERSONA)
-    || PRESET_PERSONA[id]
+    || presets[id]
     || PRESET_PERSONA.none;
 
   const rules = replyConstraints(reply, body.constraints ?? []);
