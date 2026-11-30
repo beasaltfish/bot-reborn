@@ -263,10 +263,13 @@ reply must not stay up while the robot is thinking about something else.
 The band is static, so the layer redraws at 2 fps (`FPS` in
 `server/screen/caption-layer.js`); the picture under it is what moves. A
 caption expires after 8 s (`TTL_MS`) and sends the latest animation frame once,
-so a reply nobody answers gives the screen back on its own. A render still in
-flight when the text changes or the band comes down is dropped, not queued: a
-frame that is late is a frame of the wrong thing. A frame sharp cannot draw is
-logged once and clears the band.
+so a reply nobody answers gives the screen back on its own; when a size has no
+animation frame, a cached dark fallback is sent instead, and `stop()` sends one
+of the two back to a screen socket that outlived its body. The TTL is renewed
+when the first reply audio is queued, because synthesis can take longer than
+8 s. At most one render batch is in flight: a second text waits for the first
+to finish and only the latest is drawn, so a frame that is late is a frame of
+the wrong thing. A frame sharp cannot draw is logged once and clears the band.
 
 `server/screen/caption.js` holds the two halves. `wrapCaption(text, limits)`
 wraps to the panel's cell budget — an ASCII code point counts half a cell and
@@ -275,8 +278,12 @@ together unless one alone is wider than a line — and text past the last line
 ends in `…`.
 `createCaptionRenderer().render(base, size, lines)` then composites an SVG band
 over the base JPEG with **sharp**, a runtime dependency installed with the rest
-of `npm install`; the caption is the only runtime feature that needs it, and
-`robot.js` imports it at boot.
+of `npm install`. Sharp is imported lazily inside `render`, so a brain without
+it still boots, animates and speaks; only the caption fails, and the preview
+route answers 501 with the loader's sentence instead of taking the boot down
+with it. A line too wide for its panel is shortened to fit and logged once per
+reply, and a round panel budgets the chord of its disc rather than the square's
+corners.
 
 The text is drawn from a system font stack, not a font shipped in this repo:
 `'PingFang SC', 'Noto Sans CJK SC', 'Helvetica', 'Arial', sans-serif`. macOS

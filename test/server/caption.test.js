@@ -70,18 +70,53 @@ test('renders XML-sensitive text without throwing', async () => {
   assert.deepEqual([Number(meta.width), Number(meta.height)], [160, 128]);
 });
 
-test('fits wide Latin conservatively and reports a floor clip', async () => {
-  // 42 wide capitals are 21 cells by maxChars but ~27 em of real glyphs, so a
-  // 0.5-cell fit picks 7 px and clips them; only the conservative 0.6-cell
-  // estimate reaches the 6 px floor — and says so.
+test('shortens a wide Latin line to fit and logs it once per reply', async () => {
+  // 60 wide capitals are 30 cells by maxChars but ~36 em of real glyphs: even
+  // the 6 px floor is too wide, so the line is shortened (with an ellipsis)
+  // instead of being clipped, and the truncation is named once per reply.
   /** @type {string[]} */
   const logged = [];
   const renderer = createCaptionRenderer({ log: (line) => logged.push(line) });
-  const out = await renderer.render(null, { w: 160, h: 128 }, ['W'.repeat(42)]);
-  assert.deepEqual([out[0], out[1]], [0xff, 0xd8], 'JPEG magic');
-  const meta = await sharp(out).metadata();
-  assert.deepEqual([Number(meta.width), Number(meta.height)], [160, 128]);
-  assert.ok(logged.some((line) => /clipped/.test(line)), `log: ${logged.join(' | ')}`);
+  const line = 'W'.repeat(60);
+  for (let i = 0; i < 3; i++) {
+    const out = await renderer.render(null, { w: 160, h: 128 }, [line]);
+    assert.deepEqual([out[0], out[1]], [0xff, 0xd8], 'JPEG magic');
+    const meta = await sharp(out).metadata();
+    assert.deepEqual([Number(meta.width), Number(meta.height)], [160, 128]);
+  }
+  assert.equal(
+    logged.filter((entry) => /truncated to fit/.test(entry)).length,
+    1,
+    `once per reply, not per frame: ${logged.join(' | ')}`,
+  );
+
+  // A different reply logs its own truncation.
+  await renderer.render(null, { w: 160, h: 128 }, ['M'.repeat(60)]);
+  assert.equal(logged.filter((entry) => /truncated to fit/.test(entry)).length, 2);
+});
+
+test('a round panel keeps a wide line off the corners the glass never shows', async () => {
+  const renderer = createCaptionRenderer();
+  const out = await renderer.render(null, { w: 240, h: 240, round: true }, ['W'.repeat(80)]);
+  const { data, info } = await sharp(out).raw().toBuffer({ resolveWithObject: true });
+  // The text is white and the plate/band is dark: an edge column that stayed
+  // dark proves the fitted line did not run under the clipped corners.
+  for (const x of [2, info.width - 3]) {
+    for (let y = 0; y < info.height; y++) {
+      const i = (y * info.width + x) * info.channels;
+      assert.ok(data[i] < 128, `edge column ${x}, row ${y} is not background (${data[i]})`);
+    }
+  }
+});
+
+test('a renderer whose image library cannot load fails in one readable sentence', async () => {
+  const renderer = createCaptionRenderer({
+    loadSharp: () => Promise.reject(new Error('sharp is not installed')),
+  });
+  await assert.rejects(
+    renderer.render(null, { w: 160, h: 128 }, ['hi']),
+    /image renderer \(sharp\) could not load: sharp is not installed/,
+  );
 });
 
 test('render rejects a frame size and lines it cannot draw', async () => {

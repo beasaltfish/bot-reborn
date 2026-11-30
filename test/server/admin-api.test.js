@@ -440,6 +440,30 @@ test('a renderer that cannot draw answers 502, not a crash', async () => {
   }
 });
 
+test('a renderer whose image library cannot load answers 501 with its sentence', async () => {
+  const chars = tempCharacters();
+  const server = createServer(createAdminApi({
+    dir: chars.dir, link: { online: () => [], kick: () => false },
+    captionRenderer: {
+      render: async () => { throw new Error('caption: the image renderer (sharp) could not load: nope'); },
+    },
+  }));
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(undefined)));
+  try {
+    const port = /** @type {import('node:net').AddressInfo} */ (server.address()).port;
+    const res = await fetch(`http://127.0.0.1:${port}/api/screen/preview`, {
+      method: 'POST', headers: W,
+      body: JSON.stringify({ text: 'hi', lines: 1, maxChars: 20 }),
+    });
+    assert.equal(res.status, 501);
+    assert.match(res.headers.get('content-type') ?? '', /^application\/json/);
+    const body = await res.json();
+    assert.match(body.error, /sharp\) could not load: nope/);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
 test('a new brain has not met anyone, even a body the last one met', async () => {
   const chars = tempCharacters();
   const a = chars.add('a');

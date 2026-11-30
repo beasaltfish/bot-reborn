@@ -11,7 +11,9 @@ import {
 } from './characters.js';
 import { createCheckApi, LAYERS } from './check-api.js';
 import { listFirmwareSources, readFirmwareSource } from './firmware-sources.js';
-import { TEMPLATES, bodyById, bodyProblem, pluginBodies, resolveBody } from '../core/bodies.js';
+import {
+  TEMPLATES, bodyById, bodyProblem, captionLimitProblem, pluginBodies, resolveBody,
+} from '../core/bodies.js';
 import { adoptModule, switchBody } from '../core/body-switch.js';
 import { verbsOf } from '../core/actions.js';
 import { installModule } from './modules.js';
@@ -30,24 +32,25 @@ const PREVIEW_SIZE = DEFAULT_SIZE;
  * because the admin shows it as it is. `frameSizes()` is resolved once here so
  * the route renders exactly the size the validator accepted.
  * @param {any} input
- * @returns {{ size: { w: number, h: number } } | { error: string }}
+ * @returns {{ size: { w: number, h: number, round?: boolean } } | { error: string }}
  */
 function previewRequest(input) {
   if (typeof input?.text !== 'string') return { error: 'text must be a string' };
   const text = input.text.trim();
   if (!text) return { error: 'text must not be empty' };
   if (text.length > MAX_CAPTION_TEXT) return { error: `text must be at most ${MAX_CAPTION_TEXT} characters` };
-  if (!Number.isInteger(input.lines) || input.lines < 1 || input.lines > 4) {
-    return { error: 'lines must be a whole number from 1 to 4' };
-  }
-  if (!Number.isInteger(input.maxChars) || input.maxChars < 10 || input.maxChars > 200) {
-    return { error: 'maxChars must be a whole number from 10 to 200' };
+  // The same limits `displayProblem` reads, so a body it accepts is always
+  // previewable instead of a second, stricter copy here.
+  for (const key of /** @type {const} */ (['lines', 'maxChars'])) {
+    const problem = captionLimitProblem(key, input[key]);
+    if (problem) return { error: problem };
   }
   const sizes = frameSizes();
   const key = input.size === undefined ? PREVIEW_SIZE : input.size;
   const size = typeof key === 'string' ? sizes.find((s) => sizeKey(s) === key) : undefined;
   if (!size) return { error: `size must be one of ${sizes.map(sizeKey).join(', ')}` };
-  return { size: { w: size.w, h: size.h } };
+  // `round` travels too: the renderer fits text to the disc, not the square.
+  return { size: { w: size.w, h: size.h, round: size.round } };
 }
 
 /**
@@ -88,9 +91,9 @@ function verbsOfBody(config) {
  *   `modules` is the catalogue the brain read at startup, and `bodiesDir` is
  *   where an install writes it; with neither, nothing can be installed.
  *   `captionRenderer` is injectable so a test can fail a draw without sharp;
- *   without it the caption module is imported on first use. The 501 around that
- *   import is defensive: robot.js loads sharp at boot, so it normally cannot
- *   fail, and it only covers a module that will not evaluate after boot.
+ *   without it the caption module is imported on first use. Sharp itself is
+ *   loaded lazily inside `render`, so the brain boots without it; the 501
+ *   names a renderer whose image library could not load.
  */
 export function createAdminApi(opts) {
   const check = createCheckApi({ fetch: opts.fetch, timeoutMs: opts.checkTimeoutMs });
@@ -321,11 +324,12 @@ export function createAdminApi(opts) {
       let caption;
       try {
         caption = await loadCaption();
-      } catch {
-        // Defensive only: robot.js already loads this module (and sharp) at
-        // boot, so it normally evaluates. A module that will not load after
-        // boot answers in one sentence instead of throwing out of the handler.
-        return send(501, { error: 'caption rendering is unavailable: the caption module did not load' });
+      } catch (error) {
+        // The module itself will not evaluate; sharp is loaded lazily, so this
+        // is a broken install, not a missing image library.
+        return send(501, {
+          error: `caption rendering is unavailable: ${error instanceof Error ? error.message : String(error)}`,
+        });
       }
       try {
         const renderer = opts.captionRenderer
@@ -333,14 +337,19 @@ export function createAdminApi(opts) {
         const lines = caption.wrapCaption(input.text, { lines: input.lines, maxChars: input.maxChars });
         // No live frame: the preview is about the text layer, and a dark plate
         // over nothing is what the panel shows with no animation.
-        const jpeg = await renderer.render(null, { w: size.w, h: size.h }, lines);
+        const jpeg = await renderer.render(null, { w: size.w, h: size.h, round: size.round }, lines);
         res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Cache-Control': 'no-store' });
         res.end(jpeg);
         return;
       } catch (error) {
-        (opts.log ?? console.error)(
-          `caption preview: ${error instanceof Error ? error.message : String(error)}`,
-        );
+        const message = error instanceof Error ? error.message : String(error);
+        (opts.log ?? console.error)(`caption preview: ${message}`);
+        // A renderer that cannot load its image library is a different fix from
+        // one that failed to draw this frame: say which, so the admin is not
+        // told to retry an install that is missing.
+        if (/could not load|Cannot find module ['"]?sharp/i.test(message)) {
+          return send(501, { error: `caption rendering is unavailable: ${message}` });
+        }
         return send(502, { error: 'the caption renderer could not draw the preview' });
       }
     }

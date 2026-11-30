@@ -3,7 +3,26 @@
 // band over the animation frame the screen is already showing. Pure text and
 // JPEG composition, so the layer that owns timers and frames stays elsewhere.
 
-import sharp from 'sharp';
+/**
+ * The image library, loaded when the first frame is drawn rather than when the
+ * module is imported. A brain without sharp must still boot, animate and speak;
+ * only the caption needs it.
+ * @type {Promise<any> | null}
+ */
+let sharpPromise = null;
+
+/** @returns {Promise<any>} */
+function importSharp() {
+  sharpPromise ??= import('sharp')
+    .then((module) => module.default ?? module)
+    .catch((error) => {
+      // Not cached as a failure: a later install should be able to work without
+      // restarting the brain.
+      sharpPromise = null;
+      throw error;
+    });
+  return sharpPromise;
+}
 
 /**
  * The font stack, not a binary: the brain runs on the same machine as the
@@ -13,7 +32,7 @@ import sharp from 'sharp';
 export const FONT_STACK = "'PingFang SC', 'Noto Sans CJK SC', 'Helvetica', 'Arial', sans-serif";
 /** Pet frames use 78; a caption band is mostly flat colour, so it costs little. */
 const QUALITY = 78;
-/** Below this the text is unreadable at any panel distance; clip instead. */
+/** Below this the text is unreadable at any panel distance; shorten it instead. */
 const MIN_FONT = 6;
 /** The base for a frame with no picture: the caption still needs a dark plate. */
 const SOLID = '#0b0d10';
@@ -23,7 +42,7 @@ const TEXT = '#ffffff';
 
 /**
  * @typedef {{ lines: number, maxChars: number }} CaptionLimits
- * @typedef {{ w: number, h: number }} FrameSize
+ * @typedef {{ w: number, h: number, round?: boolean }} FrameSize
  * @typedef {{ text: string, space: boolean }} Token
  */
 
@@ -215,9 +234,33 @@ function escapeXml(text) {
 }
 
 /**
+ * How much horizontal room a line really has. A rectangular panel is the one
+ * margin; a round one is the chord of its disc at that line's height, so text
+ * never runs into the part of the square the glass does not show.
+ * @param {FrameSize} size
+ * @param {number} y the line's baseline
+ * @param {number} fontPx
+ * @returns {number}
+ */
+function usableWidth(size, y, fontPx) {
+  const { w, h } = size;
+  const margin = Math.max(3, Math.round(w * 0.04));
+  const square = Math.max(1, w - 2 * margin);
+  if (size.round !== true) return square;
+  const r = Math.min(w, h) / 2;
+  const cy = h / 2;
+  // The narrowest row of the glyph box is what the line must fit inside.
+  const dy = Math.max(Math.abs(y - fontPx * 0.9 - cy), Math.abs(y + fontPx * 0.2 - cy));
+  if (dy >= r) return 1;
+  const chord = 2 * Math.sqrt(r * r - dy * dy) - 2 * margin;
+  return Math.max(1, Math.min(square, chord));
+}
+
+/**
  * The font size that fits the panel width and the longest line, but never
- * small enough to be unreadable: below the floor the text is clipped by the
- * panel rather than made smaller.
+ * small enough to be unreadable: below the floor the glyphs are squeezed by
+ * SVG `textLength` rather than clipped by the panel. Round panels budget a
+ * narrower width because their corners are not glass.
  * @param {FrameSize} size
  * @param {string[]} lines
  * @returns {number}
@@ -225,50 +268,70 @@ function escapeXml(text) {
 function fontSizeFor(size, lines) {
   const margin = Math.max(3, Math.round(size.w * 0.04));
   const widest = Math.max(0.5, ...lines.map((line) => fitLength(line)));
-  const byWidth = (size.w - 2 * margin) / widest;
+  const budget = size.round === true
+    ? Math.max(1, Math.min(size.w, size.h) * 0.45)
+    : size.w - 2 * margin;
+  const byWidth = budget / widest;
   const byHeight = (size.h * 0.4) / (0.9 + 1.3 * lines.length);
   const byPanel = size.h * 0.2;
   return Math.max(MIN_FONT, Math.floor(Math.min(byWidth, byHeight, byPanel)));
 }
 
 /**
+ * Shorten a line until the conservative glyph estimate fits the width it is
+ * actually drawn in, ending with `…` when anything was cut. Returning a string
+ * rather than an SVG width is the exact fit the renderer's SVG backend can
+ * honour: librsvg ignores `textLength`, so a line must be physically short
+ * enough to fit, or a wide Latin line still runs under the round glass.
+ * @param {string} line
+ * @param {number} maxPx
+ * @param {number} fontPx
+ * @returns {{ text: string, truncated: boolean }}
+ */
+function fitLine(line, maxPx, fontPx) {
+  if (fitLength(line) * fontPx <= maxPx + 0.5) return { text: line, truncated: false };
+  const chars = [...line];
+  while (chars.length > 0) {
+    const candidate = `${chars.join('').trimEnd()}…`;
+    if (fitLength(candidate) * fontPx <= maxPx + 0.5) return { text: candidate, truncated: true };
+    chars.pop();
+  }
+  return { text: '', truncated: true };
+}
+
+/**
  * The band and its lines as one SVG layer the size of the frame.
+ *
+ * Each line is measured against the width it actually has and shortened to
+ * fit; the note callback is how that truncation reaches the log, once per line
+ * rather than per 2 fps frame.
  * @param {FrameSize} size
  * @param {string[]} lines
  * @param {string} font
- * @param {(line: string) => void} log
- * @param {Set<string>} clipped
+ * @param {(line: string, index: number) => void} note
  * @returns {string | null}
  */
-function overlaySvg(size, lines, font, log, clipped) {
+function overlaySvg(size, lines, font, note) {
   const shown = lines.filter((line) => line.trim() !== '');
   if (!shown.length) return null;
 
   const { w, h } = size;
   const fontPx = fontSizeFor(size, shown);
-  const margin = Math.max(3, Math.round(w * 0.04));
   const pad = Math.max(2, Math.round(fontPx * 0.45));
   const lineHeight = Math.round(fontPx * 1.3);
   const bandH = Math.min(h, pad * 2 + lineHeight * shown.length);
   const bandTop = h - bandH;
   const baseline = bandTop + pad + Math.round(fontPx * 0.9);
 
-  // The wrap normally keeps every line inside the panel; only the floor can
-  // push one wider. Say so once per size instead of on every 2 fps frame.
-  const key = `${w}x${h}`;
-  const widest = Math.max(...shown.map((line) => fitLength(line)));
-  if (widest * fontPx > w - 2 * margin + 0.5 && !clipped.has(key)) {
-    clipped.add(key);
-    log(`caption: text is clipped at the ${MIN_FONT}px floor on ${key}`);
-  }
-
   const text = shown
-    .map(
-      (line, i) =>
-        `<text x="${w / 2}" y="${baseline + i * lineHeight}" font-family="${escapeXml(font)}"` +
+    .map((line, i) => {
+      const y = baseline + i * lineHeight;
+      const fitted = fitLine(line, usableWidth(size, y, fontPx), fontPx);
+      if (fitted.truncated) note(line, i);
+      return `<text x="${w / 2}" y="${y}" font-family="${escapeXml(font)}"` +
         ` font-size="${fontPx}" font-weight="600" fill="${TEXT}" text-anchor="middle"` +
-        ` xml:space="preserve">${escapeXml(line)}</text>`,
-    )
+        ` xml:space="preserve">${escapeXml(fitted.text)}</text>`;
+    })
     .join('');
   return (
     `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">` +
@@ -281,12 +344,27 @@ function overlaySvg(size, lines, font, log, clipped) {
 /**
  * A renderer for one brain: `render` is safe to call concurrently, sharp does
  * the work off the event loop.
- * @param {{ font?: string, quality?: number, log?: (line: string) => void }} [options]
+ *
+ * `loadSharp` is injectable so a test can prove a renderer whose image library
+ * will not load fails in one readable sentence rather than at import time.
+ * @param {{ font?: string, quality?: number, log?: (line: string) => void,
+ *           loadSharp?: () => Promise<any> }} [options]
  * @returns {{ render: (baseJpeg: Buffer | null, size: FrameSize, lines: string[]) => Promise<Buffer> }}
  */
-export function createCaptionRenderer({ font = FONT_STACK, quality = QUALITY, log = () => {} } = {}) {
-  /** Sizes already reported as clipped, so the log stays readable. */
-  const clipped = new Set();
+export function createCaptionRenderer({
+  font = FONT_STACK, quality = QUALITY, log = () => {}, loadSharp = importSharp,
+} = {}) {
+  /** The lines of the reply being drawn, so a truncation is logged once each. */
+  let reply = '';
+  /** Lines already reported for this reply, by text. @type {Set<string>} */
+  let noted = new Set();
+
+  /** @param {string} line @param {number} index @param {FrameSize} size */
+  function noteTruncation(line, index, size) {
+    if (noted.has(line)) return;
+    noted.add(line);
+    log(`caption: line ${index + 1} is truncated to fit ${size.w}x${size.h}`);
+  }
 
   /** @param {Buffer | null} baseJpeg @param {FrameSize} size @param {string[]} lines */
   async function render(baseJpeg, size, lines) {
@@ -298,8 +376,24 @@ export function createCaptionRenderer({ font = FONT_STACK, quality = QUALITY, lo
     }
     const w = Math.max(1, Math.round(size.w));
     const h = Math.max(1, Math.round(size.h));
-    const overlay = overlaySvg({ w, h }, lines, font, log, clipped);
+    const shot = { w, h, round: size.round === true };
+    // A new reply resets the line log; the same reply redrawn at 2 fps does
+    // not repeat it.
+    const signature = lines.join('\u0000');
+    if (signature !== reply) {
+      reply = signature;
+      noted = new Set();
+    }
+    const overlay = overlaySvg(shot, lines, font, (line, index) => noteTruncation(line, index, shot));
 
+    let sharp;
+    try {
+      sharp = await loadSharp();
+    } catch (error) {
+      throw new Error(
+        `caption: the image renderer (sharp) could not load: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
     let image = baseJpeg
       ? sharp(baseJpeg, { failOn: 'error' }).resize(w, h, { fit: 'fill' })
       : sharp({ create: { width: w, height: h, channels: 3, background: SOLID } });
