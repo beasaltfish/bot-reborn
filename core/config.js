@@ -91,9 +91,12 @@ const isStringList = (/** @type {unknown} */ v) =>
  * once the file has the new key (so "inherit" sent as `tools: null` is not
  * undone by a leftover list). `prompts.rules` said this body's facts *instead
  * of* the template's, so it becomes the constraints replacement it always
- * was, never an addition. `prompts.voice` is read in `loadConfig`, because a
- * persona is the character's, not the body's; a malformed `prompts` costs the
- * whole key, as it always did.
+ * was, never an addition — and a stored `constraints` (what the next save
+ * writes) is read back, or the replacement would be lost on the following
+ * load. `prompts.voice` is read in `loadConfig`, because a persona is the
+ * character's, not the body's; a malformed `prompts` costs the whole key, as
+ * it always did. `display: null` is kept: it is how the page removes an
+ * override, and an absent key would mean "inherit" instead.
  * @param {any} p
  * @returns {BodyPatch}
  */
@@ -105,9 +108,18 @@ function patchOf(p) {
   const tools = p.tools !== undefined ? p.tools : p.actions;
   if (Array.isArray(tools)) patch.tools = tools;
   if (isStringList(p.extraConstraints)) patch.extraConstraints = p.extraConstraints;
+  // The migration's own replacement, written by the next save. Reading it is
+  // what makes load → save → load keep the facts instead of reverting to the
+  // template's.
+  if (isStringList(p.constraints)) patch.constraints = p.constraints;
   const prompts = promptsOf(p.prompts);
-  if (prompts?.rules !== undefined) patch.constraints = prompts.rules;
-  if (isPlain(p.display)) patch.display = p.display;
+  // The new key wins over an old one a page merged beside it: `prompts.rules`
+  // is where a replacement came from, `constraints` is where it lives now.
+  if (patch.constraints === undefined && prompts?.rules !== undefined) patch.constraints = prompts.rules;
+  // `null` is the page's way of removing the display override, so it is copied
+  // as it is: dropping it would re-inherit the template's display on the next
+  // read, and the removal would undo itself.
+  if (p.display === null || isPlain(p.display)) patch.display = p.display;
   if (Array.isArray(p.triggers)) patch.triggers = p.triggers;
   return patch;
 }
@@ -198,13 +210,24 @@ function bodyOf(body) {
  * repair: a value it refuses is left out, and the preset answers instead —
  * the load path has nobody at hand to be told what was wrong. A body that
  * cannot speak has no `tts` to fall back to, so the fallback is judged too.
+ *
+ * A patch this module cannot resolve — `tools: [null]` is the one a hand edit
+ * produces — is `bodyProblem`'s to refuse when the body is written, not a
+ * reason to lose the character: the preset's reply is the answer until then,
+ * and the patch is handed back as written.
  * @param {unknown} stored
  * @param {BodyConfig} body the patch as saved
  * @returns {'tts' | 'clips'}
  */
 function replyOf(stored, body) {
-  const resolved = resolveBody(body.id, body);
   const preferred = defaultReply(body.template ?? body.id);
+  /** @type {import('./bodies.js').Body} */
+  let resolved;
+  try {
+    resolved = resolveBody(body.id, body);
+  } catch {
+    return preferred;
+  }
   const fallback = replyProblem(preferred, resolved) === null ? preferred : 'clips';
   if (replyProblem(stored, resolved) !== null) return fallback;
   return /** @type {'tts' | 'clips'} */ (stored);

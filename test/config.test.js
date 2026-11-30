@@ -318,6 +318,57 @@ test('a stored body keeps its own extra constraints and display', () => {
   assert.deepEqual(resolved.display, display);
 });
 
+test('a stored display: null removes the template\'s display, it does not re-inherit it', () => {
+  // `display: null` is the page's way of removing an override (a PATCH merges
+  // and cannot drop a key). Dropping it on read would put the template's own
+  // display back, so the removal would undo itself on the next load.
+  const c = loadConfig(fakeStorage({ [CONFIG_KEY]: JSON.stringify({
+    body: { id: 'pet', template: 'tarot', display: null },
+  }) }));
+  assert.equal('display' in c.body, true);
+  assert.equal(c.body.display, null);
+  const resolved = resolveBody(c.body.id, c.body);
+  assert.equal(resolved.id, 'pet');
+  assert.equal(resolved.template, 'tarot');
+  assert.equal(resolved.display, undefined, 'the tarot screen is not inherited');
+});
+
+test('a malformed tools entry does not make the character disappear', () => {
+  // `resolveBody` reads each tool's name, so `tools: [null]` throws there. A
+  // character file with one bad entry is `bodyProblem`'s to refuse when the
+  // body is written; load keeps the file it read, with the preset's reply, or
+  // one hand edit would cost the persona, the body and every layer setting.
+  const c = loadConfig(fakeStorage({ [CONFIG_KEY]: JSON.stringify({
+    body: { id: 'pet', tools: [null] }, persona: 'Mine.',
+  }) }));
+  assert.equal(c.body.id, 'pet');
+  assert.deepEqual(c.body.tools, [null], 'kept as written for bodyProblem to refuse');
+  assert.equal(c.persona, 'Mine.');
+  assert.equal(c.reply, 'clips');
+});
+
+test('a constraints replacement survives a save and a load', () => {
+  // The legacy migration turns `prompts.rules` into `constraints`; the next
+  // write saves the new key, and reading it back must keep the replacement, or
+  // the preset's own facts return after a restart.
+  const store = fakeStorage({ [CONFIG_KEY]: JSON.stringify({
+    body: { id: 'toy', prompts: { rules: ['Only a dog.'] } },
+  }) });
+  const first = loadConfig(store);
+  assert.deepEqual(first.body.constraints, ['Only a dog.']);
+  saveConfig(first, store);
+  const second = loadConfig(store);
+  assert.deepEqual(second.body, first.body);
+  assert.deepEqual(resolveBody(second.body.id, second.body).constraints, ['Only a dog.']);
+
+  // When a page writes the new key beside a leftover `prompts`, the new key is
+  // the answer: it is where the replacement lives now.
+  const merged = loadConfig(fakeStorage({ [CONFIG_KEY]: JSON.stringify({
+    body: { id: 'toy', constraints: ['New.'], prompts: { rules: ['Old.'] } },
+  }) }));
+  assert.deepEqual(merged.body.constraints, ['New.']);
+});
+
 test('an extra-constraints list that is not a list of strings is dropped', () => {
   // Load is not the place to refuse a body — that is `bodyProblem`, when it is
   // written. A list a prompt cannot join is not a list, so it costs that key.

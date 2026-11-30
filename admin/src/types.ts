@@ -86,6 +86,10 @@ export interface BodyConfig {
   actions?: BodyAction[] | null;
   /** Added to the body's own facts, never able to remove one. */
   extraConstraints?: string[] | null;
+  /** Replaces the body's facts — the old character-level override, and what
+   * the legacy `prompts.rules` migration writes. The page preserves it; new
+   * overrides append through `extraConstraints`. */
+  constraints?: string[] | null;
   /** Replaces the template's display; `null` removes the override. */
   display?: BodyDisplay | null;
   triggers?: BodyTrigger[] | null;
