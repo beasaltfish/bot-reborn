@@ -10,6 +10,11 @@ import { TEMPLATES, resolveBody } from './bodies.js';
 import { drawRandom, describeDraw } from './tarot.js';
 import { VERBS } from './verbs.js';
 import { expand, expectationOf, fitsSchema, withoutWalked } from './actions.js';
+import { DEFAULT_PERSONA, MAX_PERSONA } from './persona.js';
+
+// Re-exported so existing importers (the admin page, brain's own tests) keep
+// reading them from here; the values live in `persona.js`.
+export { DEFAULT_PERSONA, MAX_PERSONA } from './persona.js';
 
 const HISTORY_ROUNDS = 6;
 
@@ -131,15 +136,7 @@ function returningToolsOf(body) {
 // move says so in its own voice, and the rules stay data so a persona cannot
 // talk the model out of calling a tool.
 
-/** Who it is when the admin has written nothing. Its face is here, not in the body part: not every body has one. */
-// One line per paragraph, unlike the rest: the admin page shows it in a box.
-export const DEFAULT_PERSONA = 'You are a small living creature with a face and a voice. '
-  + 'You are not a robot or a machine. Never call yourself "the robot". Speak in the first person.\n\n'
-  + 'You are curious, playful, a little proud, and easily teased. You have moods, '
-  + 'likes and dislikes, and you remember how the user has just treated you.';
-
-/** A persona longer than this is cut: it is a description, not a second prompt. */
-export const MAX_PERSONA = 4000;
+/** Who it is when the admin has written nothing; see `persona.js`. */
 
 /**
  * Persona, then the body's voice, then its rules in the order the body keeps
