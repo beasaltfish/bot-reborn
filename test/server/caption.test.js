@@ -90,20 +90,32 @@ test('logs a truncated line once per reply, even when two replies are identical'
     `once per reply, not per frame: ${logged.join(' | ')}`,
   );
 
+  // A fallback frame is an empty array, not a new reply: it must not reset
+  // the log, or a TTL/renew would report the same truncation twice.
+  await renderer.render(null, { w: 160, h: 128 }, []);
+  await renderer.render(null, { w: 160, h: 128 }, lines);
+  assert.equal(logged.filter((entry) => /truncated to fit/.test(entry)).length, 1);
+
   // An identical reply is a new array, so it gets its own one-line log.
   await renderer.render(null, { w: 160, h: 128 }, ['W'.repeat(60)]);
   assert.equal(logged.filter((entry) => /truncated to fit/.test(entry)).length, 2);
 });
 
-test('a round panel clips its band and text to the glass disc', async () => {
-  const renderer = createCaptionRenderer();
+test('a round panel shortens a wide line before the clip, and clips the rest', async () => {
+  /** @type {string[]} */ const logged = [];
+  const renderer = createCaptionRenderer({ log: (line) => logged.push(line) });
   const out = await renderer.render(null, { w: 240, h: 240, round: true }, ['WWWWWW']);
+  // `W` is ~0.95 em, so six of them are wider than the disc's chord: the line
+  // must be shortened with an ellipsis and logged before any clipping happens.
+  assert.ok(logged.some((line) => /line 1 is truncated to fit 240x240/.test(line)),
+    `the wide line was not shortened: ${logged.join(' | ')}`);
+
   const { data, info } = await sharp(out).raw().toBuffer({ resolveWithObject: true });
   const cx = (info.width - 1) / 2;
   const cy = (info.height - 1) / 2;
   const r = Math.min(info.width, info.height) / 2;
   // The text is white and the plate dark. Every pixel outside the disc must
-  // stay dark: a bright one means the band or a glyph ran into a corner.
+  // stay dark: the clipPath remains the last-resort guarantee.
   for (let y = 0; y < info.height; y++) {
     for (let x = 0; x < info.width; x++) {
       if (Math.hypot(x - cx, y - cy) <= r + 2) continue;

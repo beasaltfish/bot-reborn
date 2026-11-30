@@ -156,12 +156,20 @@ export function createCaptionLayer({
     cancelRestoreLoop();
     const token = restoreToken;
     let attempts = 0;
+    let reported = false;
     /** @returns {void} */
     const attempt = () => {
       if (mine !== generation || token !== restoreToken) return;
       if (attempts >= RESTORE_ATTEMPTS) { cancelRestore = null; return; }
       attempts += 1;
-      void sendRestore(mine, token).finally(() => {
+      void sendRestore(mine, token).catch((err) => {
+        // A closed socket can throw synchronously out of `screen`; without
+        // this the retry chain becomes an unhandled rejection.
+        if (!reported) {
+          reported = true;
+          log(`caption: could not restore the screen: ${/** @type {Error} */ (err)?.message ?? err}`);
+        }
+      }).finally(() => {
         if (mine !== generation || token !== restoreToken) return;
         if (attempts >= RESTORE_ATTEMPTS) { cancelRestore = null; return; }
         cancelRestore = after(1000 / fps, () => { cancelRestore = null; attempt(); });

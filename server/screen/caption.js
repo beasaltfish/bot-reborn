@@ -90,15 +90,32 @@ function cellLength(text) {
 }
 
 /**
- * The width a line is *drawn* at, in em: ASCII budgeted at 0.6 (wide capitals
- * reach ~0.7–0.9 em) and everything else at 1. Used for the font fit and the
- * clipping check only, so a wide Latin line cannot overflow above the floor.
+ * The width one ASCII code point is *drawn* at, in em. A single 0.6 figure was
+ * too optimistic: `W` and `M` reach ~0.95 em, and librsvg draws the real glyph
+ * width whatever `textLength` says, so a wide line ran under the round clip
+ * instead of being shortened. This is a deliberately conservative table, used
+ * for the font fit and the fit/truncation check only.
+ * @param {string} ch
+ * @returns {number}
+ */
+function asciiEm(ch) {
+  if (ch === 'W' || ch === 'M' || ch === '@' || ch === '%') return 0.95;
+  if (ch === 'w' || ch === 'm') return 0.92;
+  if (ch >= 'A' && ch <= 'Z') return 0.75;
+  if (ch >= '0' && ch <= '9') return 0.62;
+  return 0.6;
+}
+
+/**
+ * The width a line is *drawn* at, in em: the ASCII table above, everything
+ * else at 1. Used for the font fit and the truncation check, so a wide Latin
+ * line is shortened before the panel's edge can clip it.
  * @param {string} text
  * @returns {number}
  */
 function fitLength(text) {
   let width = 0;
-  for (const ch of text) width += (ch.codePointAt(0) ?? 0) < 0x80 ? 0.6 : 1;
+  for (const ch of text) width += (ch.codePointAt(0) ?? 0) < 0x80 ? asciiEm(ch) : 1;
   return width;
 }
 
@@ -258,9 +275,9 @@ function usableWidth(size, y, fontPx) {
 
 /**
  * The font size that fits the panel width and the longest line, but never
- * small enough to be unreadable: below the floor the glyphs are squeezed by
- * SVG `textLength` rather than clipped by the panel. Round panels budget a
- * narrower width because their corners are not glass.
+ * small enough to be unreadable: below the floor the line itself is shortened
+ * rather than clipped by the panel. Round panels budget a narrower width
+ * because their corners are not glass.
  * @param {FrameSize} size
  * @param {string[]} lines
  * @returns {number}
@@ -279,10 +296,10 @@ function fontSizeFor(size, lines) {
 
 /**
  * Shorten a line until the conservative glyph estimate fits the width it is
- * actually drawn in, ending with `…` when anything was cut. Returning a string
- * rather than an SVG width is the exact fit the renderer's SVG backend can
- * honour: librsvg ignores `textLength`, so a line must be physically short
- * enough to fit, or a wide Latin line still runs under the round glass.
+ * actually drawn in, ending with `…` when anything was cut. This is the exact
+ * fit the renderer's SVG backend can honour: librsvg ignores `textLength`, so
+ * a line must be physically short enough to fit, or a wide Latin line still
+ * runs under the round glass.
  * @param {string} line
  * @param {number} maxPx
  * @param {number} fontPx
@@ -329,13 +346,11 @@ function overlaySvg(size, lines, font, note) {
       const usable = usableWidth(size, y, fontPx);
       const fitted = fitLine(line, usable, fontPx);
       if (fitted.truncated) note(line, i);
-      // Pin every line to an exact width; a shortened line is already short
-      // enough, and a short one stays at its measured width rather than being
-      // stretched to the panel.
-      const exact = Math.min(fitLength(fitted.text) * fontPx, usable);
+      // No `textLength`: librsvg ignores it, and adding it only made the code
+      // look like it prevented a clip it did not prevent. The shortened text
+      // is the fit; the clip below is the last-resort guarantee.
       return `<text x="${w / 2}" y="${y}" font-family="${escapeXml(font)}"` +
         ` font-size="${fontPx}" font-weight="600" fill="${TEXT}" text-anchor="middle"` +
-        ` textLength="${Math.max(1, exact).toFixed(1)}" lengthAdjust="spacingAndGlyphs"` +
         ` xml:space="preserve">${escapeXml(fitted.text)}</text>`;
     })
     .join('');
@@ -394,8 +409,10 @@ export function createCaptionRenderer({
     const shot = { w, h, round: size.round === true };
     // A new reply resets the line log; the same reply redrawn at 2 fps does
     // not repeat it. `wrapCaption` returns a fresh array for every `set`, so
-    // identity distinguishes two identical replies that content cannot.
-    if (lines !== reply) {
+    // identity distinguishes two identical replies that content cannot. The
+    // empty array of a fallback frame is not a reply and must not reset it,
+    // or a long line logged once would log again when it is restored.
+    if (lines.length > 0 && lines !== reply) {
       reply = lines;
       noted = new Set();
     }

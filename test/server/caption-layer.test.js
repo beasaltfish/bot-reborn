@@ -135,6 +135,38 @@ test('a dropped restore frame is sent again instead of leaving the caption', asy
   assert.equal(sent.at(-1)?.('320x240')?.toString(), 'base');
 });
 
+test('a screen that throws during restore is caught and logged once', async () => {
+  const clock = new FakeClock();
+  /** @type {string[]} */ const logged = [];
+  let closed = false;
+  const layer = createCaptionLayer({
+    screen: () => {
+      // A closed socket throws synchronously out of screen.show().
+      if (closed) throw new Error('socket closed');
+    },
+    sizes: SIZES,
+    renderer: { render: async () => buf('frame') },
+    limits: LIMITS,
+    after: clock.after,
+    ttlMs: 5000,
+    fps: 2,
+    log: (line) => logged.push(line),
+  });
+
+  layer.nextBase(() => buf('base'));
+  layer.set('hi');
+  await clock.advance(0);
+  closed = true;
+  layer.clear();
+  await clock.advance(1100);
+
+  assert.equal(
+    logged.filter((line) => /could not restore the screen: socket closed/.test(line)).length,
+    1,
+    `one line, not one per retry: ${logged.join(' | ')}`,
+  );
+});
+
 test('a newer base that arrives during restore is the frame that is sent', async () => {
   const clock = new FakeClock();
   /** @type {import('../../server/pet/frames.js').FramePick[]} */ const sent = [];
