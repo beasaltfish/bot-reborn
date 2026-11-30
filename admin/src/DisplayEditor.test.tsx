@@ -1,6 +1,7 @@
 // The Display section is the character's own caption override, not the body's
 // manifest: these tests drive it through `BodyTab`, because what it writes and
 // what it reads only make sense beside `resolveBody`.
+import { StrictMode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -143,6 +144,22 @@ describe('Display editor', () => {
     const image = await screen.findByRole('img', { name: /caption preview/i });
     expect(image).toHaveAttribute('src', 'blob:caption-preview');
     expect(createObjectURL).toHaveBeenCalledOnce();
+  });
+
+  it('previews after StrictMode has run the effect twice', async () => {
+    // StrictMode's setup → cleanup → setup must not leave `live.current` false,
+    // or every preview returns silently and the button stays on "Previewing…".
+    stubBrain();
+    render(
+      <StrictMode>
+        <BodyTab detail={detail('pet')} update={vi.fn()} />
+      </StrictMode>,
+    );
+    fireEvent.change(screen.getByLabelText(/sample text/i), { target: { value: 'Hello' } });
+    await userEvent.click(screen.getByRole('button', { name: /^preview$/i }));
+    expect(await screen.findByRole('img', { name: /caption preview/i }))
+      .toHaveAttribute('src', 'blob:caption-preview');
+    expect(screen.getByRole('button', { name: /^preview$/i })).toBeEnabled();
   });
 
   it('revokes the preview URL when the section goes away', async () => {

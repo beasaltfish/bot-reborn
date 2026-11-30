@@ -582,12 +582,15 @@ export function resolveBody(id, patch = {}) {
   // override must not pin `anims` to the template the character happened to
   // follow when it was written. `null` still means "no display at all". A
   // malformed shape is passed through, so `displayProblem` can name the typo.
+  const baseDisplay = typeof base.display === 'object' && base.display !== null && !Array.isArray(base.display)
+    ? base.display
+    : {};
   const display = patch.display === undefined
     ? base.display
     : patch.display === null
       ? undefined
       : typeof patch.display === 'object' && !Array.isArray(patch.display)
-        ? { ...(base.display ?? {}), ...patch.display }
+        ? { ...baseDisplay, ...patch.display }
         : patch.display;
 
   // The clone is read as a loose record because this is where the fields from

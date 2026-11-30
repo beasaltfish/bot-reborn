@@ -85,6 +85,18 @@ test('a caption override does not pin the template anims across a switch', () =>
   assert.match(displayProblem(malformed) ?? '', /not an object/);
 });
 
+test('a malformed base display is not spread under the override', () => {
+  registerPlugins({
+    'bad-display': /** @type {any} */ ({ ...pluginBody({ id: 'bad-display' }), display: 'screen' }),
+  });
+  try {
+    const resolved = resolveBody('bad-display', { display: { caption: { lines: 2, maxChars: 40 } } });
+    assert.deepEqual(resolved.display, { caption: { lines: 2, maxChars: 40 } });
+  } finally {
+    registerPlugins({});
+  }
+});
+
 test('five templates say what today says: same actions, same names', () => {
   assert.deepEqual(TEMPLATES.toy.actions.map((a) => a.name), ['move', 'cruise', 'stop', 'play_sound']);
   assert.deepEqual(TEMPLATES.pet.actions.map((a) => a.name), ['pose', 'play_sound']);

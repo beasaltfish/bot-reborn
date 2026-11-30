@@ -50,12 +50,18 @@ export function DisplayEditor({ display, hasScreen, update }: {
     setPreview(null);
   };
 
-  useEffect(() => () => {
-    live.current = false;
-    if (objectUrl.current) {
-      URL.revokeObjectURL(objectUrl.current);
-      objectUrl.current = null;
-    }
+  useEffect(() => {
+    // StrictMode runs setup → cleanup → setup on mount. Reset the flag in the
+    // body, not only in the cleanup, or the second setup inherits `false` and
+    // every preview silently returns after its fetch.
+    live.current = true;
+    return () => {
+      live.current = false;
+      if (objectUrl.current) {
+        URL.revokeObjectURL(objectUrl.current);
+        objectUrl.current = null;
+      }
+    };
   }, []);
 
   /** Write the override. It names only the caption: the template supplies
