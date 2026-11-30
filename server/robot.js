@@ -90,16 +90,17 @@ export function startRobot(conn, deps) {
     captionLayer?.nextBase(pick);
     if (!captionLayer?.active) deps.screen?.(pick);
   };
-  // A pet has nothing to drive: its body is the screen, and the animator is
-  // what moves. Started here so a connected body is already showing idle. The
-  // pose action is what asks for the screen — a body called `pet` whose actions
-  // were replaced with pose-free ones has nothing to animate.
-  const animator = reached && verbs.has('pose') && deps.petFrames
+  // A body's idle animation follows its effective display, not its tools: the
+  // actions only say what the model may ask for, and a pose-free pet still
+  // breathes on its screen. `display: null` removes the display, so nothing
+  // animates even when a pose action is still offered.
+  const anims = body.display?.anims;
+  const animator = reached && anims === 'pet' && deps.petFrames
     ? new Animator({ frames: deps.petFrames, show: showFrame, log })
     : null;
   // A tarot reader's body is the screen too: the card back at rest, a shuffle
   // while it thinks. With no frames it has no animator and a blank screen.
-  const tarotAnimator = reached && verbs.has('draw') && deps.tarotFrames
+  const tarotAnimator = reached && anims === 'tarot' && deps.tarotFrames
     ? new TarotAnimator({
       frames: deps.tarotFrames, show: showFrame, log, lang: () => tarotLang(config),
     })
@@ -111,6 +112,12 @@ export function startRobot(conn, deps) {
   const mouth = new Mouth({
     sendAudio: (bytes, source) => {
       conn.sendAudio(bytes);
+      // A reply frame is about to play: keep the caption's TTL alive from here,
+      // because synthesis may have taken longer than the TTL to produce the
+      // first one. Renewing every chunk also holds the band through a long
+      // answer; a new turn has already cleared the text and made it
+      // unrenewable, so a late frame cannot put old words back.
+      if (source === 'reply' && bytes?.length && conn.open) captionLayer?.renew();
       // Only a frame that was queued as the reply, is not empty, and reached
       // a body that is still there counts. A wake beep or a sound effect is
       // labelled as itself at playback, so it can never pass for the reply.

@@ -246,6 +246,7 @@ test('a body that can drive and pose does both: the order is sent and the face i
   const both = {
     id: 'both', template: 'toy',
     actions: [templateAction('toy', 'move'), templateAction('pet', 'pose')],
+    display: { anims: 'pet' },
   };
 
   // The motors' half is still reachable: a move goes over the link.
@@ -362,7 +363,7 @@ test('a car never asks for a screen', async () => {
   assert.deepEqual(shown, []);
 });
 
-test('animators are built from the actions, not the id', () => {
+test('the idle animation follows the display, and the tools only say what may be asked', () => {
   /** @param {Record<string, any>} body */
   const shownFor = (body) => {
     const c = fakeConn();
@@ -382,15 +383,17 @@ test('animators are built from the actions, not the id', () => {
 
   const pose = TEMPLATES.pet.actions.find((a) => a.name === 'pose') ?? TEMPLATES.pet.actions[0];
   const sound = TEMPLATES.pet.actions.find((a) => a.name === 'play_sound') ?? TEMPLATES.pet.actions[0];
-
-  // A body called `pet` whose actions were replaced with a sound alone has
-  // nothing to animate, so no face is ever drawn.
-  assert.deepEqual(shownFor({ id: 'pet', actions: [sound] }), [], 'pose was taken away');
-  // A body called anything that can pose gets the pet's screen.
-  assert.deepEqual(shownFor({ id: 'toy', actions: [pose] }), ['i0']);
-  // And a draw gets the deck, whatever the body is called.
   const draw = TEMPLATES.tarot.actions.find((a) => a.name === 'draw_card') ?? TEMPLATES.tarot.actions[0];
-  assert.deepEqual(shownFor({ id: 'toy', actions: [draw] }), ['back']);
+
+  // `display.anims: pet` is what asks for the screen. The pose action was
+  // replaced with a sound, and the dog still breathes.
+  assert.deepEqual(shownFor({ id: 'pet', template: 'pet', actions: [sound] }), ['i0']);
+  // `display: null` removes the display: a pose action does not bring it back.
+  assert.deepEqual(shownFor({ id: 'pet', template: 'pet', actions: [pose], display: null }), []);
+  // A display switched to tarot follows the new anims, not the old template.
+  assert.deepEqual(shownFor({ id: 'pet', template: 'pet', display: { anims: 'tarot' } }), ['back']);
+  // And a draw gets the deck, whatever the body is called.
+  assert.deepEqual(shownFor({ id: 'toy', template: 'tarot', actions: [draw] }), ['back']);
 });
 
 /** Tarot frames whose bytes say what they are; one size is enough. */
