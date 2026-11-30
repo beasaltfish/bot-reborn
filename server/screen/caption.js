@@ -326,17 +326,31 @@ function overlaySvg(size, lines, font, note) {
   const text = shown
     .map((line, i) => {
       const y = baseline + i * lineHeight;
-      const fitted = fitLine(line, usableWidth(size, y, fontPx), fontPx);
+      const usable = usableWidth(size, y, fontPx);
+      const fitted = fitLine(line, usable, fontPx);
       if (fitted.truncated) note(line, i);
+      // Pin every line to an exact width; a shortened line is already short
+      // enough, and a short one stays at its measured width rather than being
+      // stretched to the panel.
+      const exact = Math.min(fitLength(fitted.text) * fontPx, usable);
       return `<text x="${w / 2}" y="${y}" font-family="${escapeXml(font)}"` +
         ` font-size="${fontPx}" font-weight="600" fill="${TEXT}" text-anchor="middle"` +
+        ` textLength="${Math.max(1, exact).toFixed(1)}" lengthAdjust="spacingAndGlyphs"` +
         ` xml:space="preserve">${escapeXml(fitted.text)}</text>`;
     })
     .join('');
+  // A round panel's glass is a disc: without this, the band's corners and the
+  // ends of a line are still drawn in the square the eye never sees.
+  const clip = size.round === true
+    ? `<defs><clipPath id="caption-panel"><circle cx="${w / 2}" cy="${h / 2}" r="${Math.min(w, h) / 2}"/></clipPath></defs>`
+    : '';
+  const content =
+    `<rect x="0" y="${bandTop}" width="${w}" height="${bandH}" fill="${BAND}" fill-opacity="${BAND_OPACITY}"/>` +
+    text;
   return (
     `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">` +
-    `<rect x="0" y="${bandTop}" width="${w}" height="${bandH}" fill="${BAND}" fill-opacity="${BAND_OPACITY}"/>` +
-    text +
+    clip +
+    (size.round === true ? `<g clip-path="url(#caption-panel)">${content}</g>` : content) +
     '</svg>'
   );
 }
@@ -354,8 +368,9 @@ function overlaySvg(size, lines, font, note) {
 export function createCaptionRenderer({
   font = FONT_STACK, quality = QUALITY, log = () => {}, loadSharp = importSharp,
 } = {}) {
-  /** The lines of the reply being drawn, so a truncation is logged once each. */
-  let reply = '';
+  /** The lines array of the reply being drawn. Identity, not text: two
+   * identical replies are two arrays and each gets its own truncation log. */
+  let reply = /** @type {string[] | null} */ (null);
   /** Lines already reported for this reply, by text. @type {Set<string>} */
   let noted = new Set();
 
@@ -378,10 +393,10 @@ export function createCaptionRenderer({
     const h = Math.max(1, Math.round(size.h));
     const shot = { w, h, round: size.round === true };
     // A new reply resets the line log; the same reply redrawn at 2 fps does
-    // not repeat it.
-    const signature = lines.join('\u0000');
-    if (signature !== reply) {
-      reply = signature;
+    // not repeat it. `wrapCaption` returns a fresh array for every `set`, so
+    // identity distinguishes two identical replies that content cannot.
+    if (lines !== reply) {
+      reply = lines;
       noted = new Set();
     }
     const overlay = overlaySvg(shot, lines, font, (line, index) => noteTruncation(line, index, shot));

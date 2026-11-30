@@ -1777,7 +1777,20 @@ test('a reply that arrives after cancel does not light the caption again', async
   h.brain.cancel();
   release();
   await done;
-  assert.deepEqual(seen, [null], 'the cancelled turn cleared the old text and wrote nothing');
+  assert.deepEqual(seen, [null, null], 'the turn cleared it, cancel cleared it, and the late reply wrote nothing');
+});
+
+test('cancel clears a caption that is already on the screen', async () => {
+  /** @type {Array<string | null>} */ const seen = [];
+  const h = brainHarness({
+    id: 'pet', display: CAPTION, caption: (text) => seen.push(text), reply: say('Hello.'),
+  });
+  await h.brain.handle('hello');
+  assert.deepEqual(seen, [null, 'Hello.']);
+  // The emergency stop / wake word reaches the caption, so a render still in
+  // flight for the cancelled turn cannot land after this clear.
+  h.brain.cancel();
+  assert.deepEqual(seen, [null, 'Hello.', null]);
 });
 
 test('a shaken draw clears the previous reading before the new one', async () => {

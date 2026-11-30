@@ -72,7 +72,7 @@ test('each tick redraws over the frame the animation has reached', async () => {
   assert.equal(r.renders.length, 4, 'both sizes again on the tick');
 });
 
-test('clear hands the screen back to the animation exactly once', async () => {
+test('clear restores the animation frame on the next few ticks', async () => {
   const r = rig();
   r.layer.nextBase((size) => buf(`base-${size}`));
   r.layer.set('hi');
@@ -80,11 +80,93 @@ test('clear hands the screen back to the animation exactly once', async () => {
 
   r.layer.clear();
   assert.equal(r.layer.active, false);
-  assert.equal(r.sent.length, 2);
   assert.deepEqual(r.shown().at(-1), ['base-320x240', 'base-240x240']);
 
+  await r.clock.advance(1100);
+  assert.equal(r.sent.length, 1 + 3, 'the restore is repeated for a busy screen');
+  assert.deepEqual(r.shown().slice(1), [
+    ['base-320x240', 'base-240x240'],
+    ['base-320x240', 'base-240x240'],
+    ['base-320x240', 'base-240x240'],
+  ]);
+
   await r.clock.advance(3000);
-  assert.equal(r.sent.length, 2, 'nothing arrives after clear');
+  assert.equal(r.sent.length, 4, 'nothing arrives after the restore attempts');
+});
+
+test('a dropped restore frame is sent again instead of leaving the caption', async () => {
+  /** @type {import('../../server/pet/frames.js').FramePick[]} */ const sent = [];
+  /** @type {(() => void)[]} */ const releases = [];
+  let dropNext = false;
+  const clock = new FakeClock();
+  const layer = createCaptionLayer({
+    screen: (pick) => {
+      // Simulate a screen at its buffered high-water mark: the frame is
+      // silently skipped, exactly as screen-link does.
+      if (dropNext) { dropNext = false; return; }
+      sent.push(pick);
+    },
+    sizes: SIZES,
+    renderer: {
+      /** @param {Buffer | null} _base @param {{ w: number, h: number }} size @param {string[]} lines */
+      render(_base, size, lines) {
+        if (lines.length === 0) return Promise.resolve(buf(`fallback:${size.w}`));
+        return new Promise((resolve) => { releases.push(() => resolve(buf(`cap:${size.w}`))); });
+      },
+    },
+    limits: LIMITS,
+    after: clock.after,
+    ttlMs: 5000,
+    fps: 2,
+  });
+
+  layer.nextBase(() => buf('base'));
+  layer.set('hi');
+  await clock.advance(0);
+  releases.splice(0).forEach((release) => release());
+  await clock.advance(0);
+  assert.equal(sent.length, 1);
+
+  dropNext = true;
+  layer.clear();
+  assert.equal(sent.length, 1, 'the first restore was dropped');
+  await clock.advance(600);
+  assert.equal(sent.length, 2, 'the next restore attempt reached the screen');
+  assert.equal(sent.at(-1)?.('320x240')?.toString(), 'base');
+});
+
+test('a newer base that arrives during restore is the frame that is sent', async () => {
+  const clock = new FakeClock();
+  /** @type {import('../../server/pet/frames.js').FramePick[]} */ const sent = [];
+  /** @type {(() => void)[]} */ const releases = [];
+  const layer = createCaptionLayer({
+    screen: (pick) => sent.push(pick),
+    sizes: SIZES,
+    renderer: {
+      /** @param {Buffer | null} _base @param {{ w: number, h: number }} size */
+      render(_base, size) {
+        return new Promise((resolve) => { releases.push(() => resolve(buf(`late:${size.w}`))); });
+      },
+    },
+    limits: LIMITS,
+    after: clock.after,
+    ttlMs: 5000,
+    fps: 2,
+  });
+
+  layer.set('hi');
+  await clock.advance(0);
+  layer.clear();
+  // A reconnected animator has a fresher frame while the fallback is still
+  // being drawn: the restore must use it, not the snapshot taken before.
+  layer.nextBase((size) => buf(`fresh-${size}`));
+  releases.splice(0).forEach((release) => release());
+  await clock.advance(0);
+
+  const last = sent.at(-1);
+  assert.ok(last, 'a restore frame was sent');
+  assert.equal(last('320x240')?.toString(), 'fresh-320x240');
+  assert.equal(last('240x240')?.toString(), 'fresh-240x240');
 });
 
 test('the caption stops by itself after the ttl and gives the frame back', async () => {
@@ -96,7 +178,7 @@ test('the caption stops by itself after the ttl and gives the frame back', async
   // animation's own frame when the ttl (1500 ms) runs out.
   await r.clock.advance(1500);
   assert.equal(r.layer.active, false);
-  assert.deepEqual(r.shown(), [
+  assert.deepEqual(r.shown().slice(0, 4), [
     ['cap:320x240:still', 'cap:240x240:still'],
     ['cap:320x240:still', 'cap:240x240:still'],
     ['cap:320x240:still', 'cap:240x240:still'],
@@ -104,12 +186,12 @@ test('the caption stops by itself after the ttl and gives the frame back', async
   ]);
 
   await r.clock.advance(2000);
-  assert.equal(r.sent.length, 4, 'the band stays off');
+  assert.equal(r.sent.length, 6, 'the restore is repeated, then the band stays off');
 
   // Already down, so a Brain that calls caption(null) every turn must not
   // repaint the animation frame — the animator is feeding the screen already.
   r.layer.clear();
-  assert.equal(r.sent.length, 4, 'a clear after the ttl changes nothing');
+  assert.equal(r.sent.length, 6, 'a clear after the ttl changes nothing');
 });
 
 test('a frame still rendering when the next tick fires is not queued', async () => {
@@ -251,12 +333,13 @@ test('a render in flight when clear() runs never reaches the screen', async () =
   assert.equal(held.rendered.length, 2, 'a composite is in flight');
 
   layer.clear();
-  assert.equal(sent.length, 1, 'the base frame went out once');
   assert.equal(sent[0]('320x240')?.toString(), 'base');
 
   held.releases.splice(0).forEach((release) => release());
   await clock.advance(1000);
-  assert.equal(sent.length, 1, 'the stale caption frame is dropped, not sent late');
+  assert.ok(!sent.some((pick) => pick('320x240')?.toString().startsWith('late:')),
+    'the stale caption frame is dropped, not sent late');
+  assert.equal(sent.length, 3, 'the restore retries, not the caption');
 });
 
 test('a render in flight when stop() runs is dropped, and one frame is restored', async () => {
@@ -278,11 +361,12 @@ test('a render in flight when stop() runs is dropped, and one frame is restored'
   await clock.advance(0);
 
   layer.stop();
-  assert.equal(sent.length, 1, 'stop restores the animation frame at once');
   assert.equal(sent[0]('320x240')?.toString(), 'base');
   held.releases.splice(0).forEach((release) => release());
   await clock.advance(1000);
-  assert.equal(sent.length, 1, 'the caption frame in flight is dropped, not sent late');
+  assert.ok(!sent.some((pick) => pick('320x240')?.toString().startsWith('late:')),
+    'the caption frame in flight is dropped, not sent late');
+  assert.equal(sent.length, 3, 'stop keeps restoring');
 });
 
 test('stop restores a fallback when the body leaves with no animation frame', async () => {
@@ -394,12 +478,13 @@ test('a new turn clears the text, so a late reply frame cannot renew it', async 
   r.layer.set('hi');
   await r.clock.advance(0);
   r.layer.clear();
-  await r.clock.advance(0);
+  await r.clock.advance(1500);
+  const settled = r.sent.length;
 
   r.layer.renew();
-  await r.clock.advance(1000);
+  await r.clock.advance(2000);
   assert.equal(r.layer.active, false);
-  assert.equal(r.sent.length, 2, 'clear alone repainted; renew added nothing');
+  assert.equal(r.sent.length, settled, 'clear alone repainted; renew added nothing');
 });
 
 test('a renderer that rejects is logged once and gives the frame back', async () => {
@@ -435,7 +520,7 @@ test('a renderer that rejects is logged once and gives the frame back', async ()
   assert.equal(sent[0]('320x240')?.toString(), 'base');
 
   await clock.advance(3000);
-  assert.equal(calls, 2, 'no retry after the failure');
-  assert.equal(sent.length, 1);
+  assert.equal(calls, 2, 'no retry of the failing render');
+  assert.equal(sent.length, 3, 'the restore attempts hand the animation back');
 });
 

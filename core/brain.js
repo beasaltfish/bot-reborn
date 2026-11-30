@@ -866,6 +866,9 @@ export class Brain {
     // An explicit cancel takes the body even when the aborted turn dispatched
     // nothing: the stop button and the wake word must void a live queue.
     this.#dispatchGen++;
+    // And it takes the screen: a render already in flight for this turn must
+    // not land after the cancel and light the caption back up.
+    this.#caption?.(null);
     this.#turn?.abort();
   }
 

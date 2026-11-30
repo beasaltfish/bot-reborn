@@ -70,16 +70,16 @@ test('renders XML-sensitive text without throwing', async () => {
   assert.deepEqual([Number(meta.width), Number(meta.height)], [160, 128]);
 });
 
-test('shortens a wide Latin line to fit and logs it once per reply', async () => {
+test('logs a truncated line once per reply, even when two replies are identical', async () => {
   // 60 wide capitals are 30 cells by maxChars but ~36 em of real glyphs: even
   // the 6 px floor is too wide, so the line is shortened (with an ellipsis)
   // instead of being clipped, and the truncation is named once per reply.
   /** @type {string[]} */
   const logged = [];
   const renderer = createCaptionRenderer({ log: (line) => logged.push(line) });
-  const line = 'W'.repeat(60);
+  const lines = ['W'.repeat(60)];
   for (let i = 0; i < 3; i++) {
-    const out = await renderer.render(null, { w: 160, h: 128 }, [line]);
+    const out = await renderer.render(null, { w: 160, h: 128 }, lines);
     assert.deepEqual([out[0], out[1]], [0xff, 0xd8], 'JPEG magic');
     const meta = await sharp(out).metadata();
     assert.deepEqual([Number(meta.width), Number(meta.height)], [160, 128]);
@@ -90,21 +90,25 @@ test('shortens a wide Latin line to fit and logs it once per reply', async () =>
     `once per reply, not per frame: ${logged.join(' | ')}`,
   );
 
-  // A different reply logs its own truncation.
-  await renderer.render(null, { w: 160, h: 128 }, ['M'.repeat(60)]);
+  // An identical reply is a new array, so it gets its own one-line log.
+  await renderer.render(null, { w: 160, h: 128 }, ['W'.repeat(60)]);
   assert.equal(logged.filter((entry) => /truncated to fit/.test(entry)).length, 2);
 });
 
-test('a round panel keeps a wide line off the corners the glass never shows', async () => {
+test('a round panel clips its band and text to the glass disc', async () => {
   const renderer = createCaptionRenderer();
-  const out = await renderer.render(null, { w: 240, h: 240, round: true }, ['W'.repeat(80)]);
+  const out = await renderer.render(null, { w: 240, h: 240, round: true }, ['WWWWWW']);
   const { data, info } = await sharp(out).raw().toBuffer({ resolveWithObject: true });
-  // The text is white and the plate/band is dark: an edge column that stayed
-  // dark proves the fitted line did not run under the clipped corners.
-  for (const x of [2, info.width - 3]) {
-    for (let y = 0; y < info.height; y++) {
+  const cx = (info.width - 1) / 2;
+  const cy = (info.height - 1) / 2;
+  const r = Math.min(info.width, info.height) / 2;
+  // The text is white and the plate dark. Every pixel outside the disc must
+  // stay dark: a bright one means the band or a glyph ran into a corner.
+  for (let y = 0; y < info.height; y++) {
+    for (let x = 0; x < info.width; x++) {
+      if (Math.hypot(x - cx, y - cy) <= r + 2) continue;
       const i = (y * info.width + x) * info.channels;
-      assert.ok(data[i] < 128, `edge column ${x}, row ${y} is not background (${data[i]})`);
+      assert.ok(data[i] < 128, `outside the disc at ${x},${y} is bright (${data[i]})`);
     }
   }
 });

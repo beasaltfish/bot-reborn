@@ -15,6 +15,8 @@ import { sizeKey } from '../../core/screens.js';
 export const TTL_MS = 8000;
 /** The band is static; only the picture under it moves, and 2 fps is plenty. */
 export const FPS = 2;
+/** A screen may drop a frame on backpressure, so a restore is sent a few times. */
+export const RESTORE_ATTEMPTS = 3;
 
 /**
  * @param {number} ms @param {() => void} fn @returns {() => void}
@@ -61,9 +63,19 @@ export function createCaptionLayer({
   let pending = false;
   /** Bumped when a render in flight must no longer reach the screen. */
   let generation = 0;
+  /** The pending restore retry, and the token that makes an older one stop. */
+  /** @type {(() => void) | null} */ let cancelRestore = null;
+  let restoreToken = 0;
   /** Solid frames for sizes with no animation, so clear/stop have something to send. */
   /** @type {Map<string, Buffer>} */ const fallback = new Map();
   /** @type {Map<string, Promise<Buffer | null>>} */ const fallbackLoading = new Map();
+
+  /** Stop any restore still scheduled or awaiting a fallback. */
+  function cancelRestoreLoop() {
+    cancelRestore?.();
+    cancelRestore = null;
+    restoreToken += 1;
+  }
 
   /** One timer, whichever tick most recently asked for the next one. */
   function scheduleTick() {
@@ -109,32 +121,53 @@ export function createCaptionLayer({
   }
 
   /**
-   * Restore one frame per size: the animation's latest, else the fallback.
-   * The all-base case stays synchronous; only a missing size waits for a
-   * fallback to be drawn. `mine` is the generation that asked, so a caption
-   * that started meanwhile is not overwritten by a stale restore.
-   * @param {number} mine
+   * Send one restored frame. The latest base is looked up at send time, not
+   * before an awaited fallback: a newer animation frame that arrived meanwhile
+   * must win, never be overwritten by the old snapshot.
+   * @param {number} mine @param {number} token
    */
-  function restore(mine) {
-    /** @type {Map<string, Buffer>} */ const frame = new Map();
+  async function sendRestore(mine, token) {
+    /** @type {Map<string, Buffer>} */ const plate = new Map();
     /** @type {FrameSize[]} */ const missing = [];
     for (const size of sizes) {
       const key = sizeKey(size);
-      const jpeg = base?.(key);
-      if (jpeg) frame.set(key, jpeg);
-      else missing.push(size);
+      if (!base?.(key)) missing.push(size);
     }
-    if (missing.length === 0) {
-      if (mine === generation) screen((key) => frame.get(key));
-      return;
+    if (missing.length > 0) {
+      await Promise.all(missing.map(async (size) => {
+        const jpeg = await fallbackFor(size);
+        if (jpeg) plate.set(sizeKey(size), jpeg);
+      }));
     }
-    void Promise.all(missing.map(async (size) => {
-      const jpeg = await fallbackFor(size);
-      if (jpeg) frame.set(sizeKey(size), jpeg);
-    })).then(() => {
-      if (mine !== generation) return;
-      screen((key) => frame.get(key));
-    });
+    if (mine !== generation || token !== restoreToken) return;
+    // Resolve now: a `nextBase` or a reconnected animator may have replaced
+    // every frame while a fallback was being drawn.
+    screen((key) => base?.(key) ?? plate.get(key));
+  }
+
+  /**
+   * Restore one frame now and on the next few ticks. A backpressured screen
+   * drops frames rather than queueing them, and a restore that landed on that
+   * one drop would leave the caption frozen on the glass. `mine` is the
+   * generation that asked; a new `set`/`clear`/`stop` supersedes it.
+   * @param {number} mine
+   */
+  function restore(mine) {
+    cancelRestoreLoop();
+    const token = restoreToken;
+    let attempts = 0;
+    /** @returns {void} */
+    const attempt = () => {
+      if (mine !== generation || token !== restoreToken) return;
+      if (attempts >= RESTORE_ATTEMPTS) { cancelRestore = null; return; }
+      attempts += 1;
+      void sendRestore(mine, token).finally(() => {
+        if (mine !== generation || token !== restoreToken) return;
+        if (attempts >= RESTORE_ATTEMPTS) { cancelRestore = null; return; }
+        cancelRestore = after(1000 / fps, () => { cancelRestore = null; attempt(); });
+      });
+    };
+    attempt();
   }
 
   /** Start the latest text once the batch in flight has ended. */
@@ -149,6 +182,7 @@ export function createCaptionLayer({
     lines = wrapCaption(text, limits);
     // A frame of the previous text must not land after this one started.
     generation += 1;
+    cancelRestoreLoop();
     stopTimers();
     active = true;
     renewable = true;
@@ -183,6 +217,7 @@ export function createCaptionLayer({
     if (!active) {
       if (!renewable || lines.length === 0) return;
       generation += 1;
+      cancelRestoreLoop();
       active = true;
       cancelExpire = after(ttlMs, expire);
       pending = false;
