@@ -295,6 +295,59 @@ test('an old body.prompts.voice becomes the persona of a body of one\'s own', ()
   assert.ok(prompt.startsWith('You are Rex.'));
 });
 
+test('the whole old character file migrates: actions, voice, rules and no reply', () => {
+  // A file as it was written before 2026-11-30, with every legacy key at once
+  // and no `reply`: `actions` was the tools list, `prompts.voice` the persona,
+  // `prompts.rules` the constraints replacement, and the answer mode came from
+  // the preset. Each key has its own test above; this one proves they migrate
+  // together, and that the file the next save writes keeps the result.
+  const actions = [{
+    name: 'pose',
+    label: { en: 'Pose', zh: '做个动作' },
+    say: 'Sit.',
+    args: { type: 'object', properties: { name: { enum: ['sit'] } } },
+    run: [{ verb: 'pose', args: { pose: '$name' } }],
+  }];
+  const storage = fakeStorage({ [CONFIG_KEY]: JSON.stringify({
+    body: {
+      id: 'my-dog',
+      template: 'pet',
+      actions,
+      prompts: { voice: 'You are Rex.', rules: ['Only a dog.'] },
+    },
+  }) });
+
+  const c = loadConfig(storage);
+  assert.equal(c.body.id, 'my-dog');
+  assert.deepEqual(c.body.tools, actions, 'actions become tools');
+  assert.equal('actions' in c.body, false, 'the old key is gone once read');
+  assert.equal('prompts' in c.body, false, 'the old key is gone once read');
+  assert.equal(c.persona, 'You are Rex.', 'the old voice is the persona');
+  assert.deepEqual(c.body.constraints, ['Only a dog.'], 'the old rules replace the pet\'s facts');
+  assert.equal(c.reply, 'clips', 'the pet preset answers, and the file did not say otherwise');
+
+  // The resolved body is the one character all of this describes: its own tool,
+  // the replacement facts, and no trace of the preset's constraints in the
+  // assembled prompt.
+  const resolved = resolveBody(c.body.id, c.body);
+  assert.deepEqual(resolved.actions.map((a) => a.name), ['pose']);
+  assert.deepEqual(resolved.constraints, ['Only a dog.']);
+  const prompt = buildSystemPrompt({ replyLang: null, persona: c.persona, body: resolved });
+  assert.ok(prompt.startsWith('You are Rex.'));
+  assert.match(prompt, /Only a dog\./);
+  assert.doesNotMatch(prompt, /call\s+`pose` with that pose/, 'the pet rule is replaced, not appended');
+
+  // Load → save → load keeps every migrated field under its new name.
+  saveConfig(c, storage);
+  const again = loadConfig(storage);
+  assert.deepEqual(again.body.tools, actions);
+  assert.deepEqual(again.body.constraints, ['Only a dog.']);
+  assert.equal(again.persona, 'You are Rex.');
+  assert.equal(again.reply, 'clips');
+  assert.equal('prompts' in again.body, false);
+  assert.equal('actions' in again.body, false);
+});
+
 test('an old body.prompts.voice does not override a preset or a written persona', () => {
   const load = (/** @type {Record<string, unknown>} */ config) =>
     loadConfig(fakeStorage({ [CONFIG_KEY]: JSON.stringify(config) }));
