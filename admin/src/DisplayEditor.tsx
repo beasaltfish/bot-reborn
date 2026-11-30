@@ -1,0 +1,160 @@
+// The caption a screen body draws under its animation: a character's own
+// override, not the body's manifest. Two limits, lines and characters per
+// line, are the whole shape `core/bodies.js` resolves and the caption layer
+// reads; the sample text and size exist only to draw a preview before the body
+// is online, and are never written to the character.
+//
+// Off is `caption: undefined` rather than `display: null`: the latter would
+// remove the template's animation too, and a PATCH merges, so the key must be
+// named to be dropped. `anims` is spread back in for the same reason.
+import { useEffect, useRef, useState } from 'react';
+import { t } from './i18n';
+import type { BodyDisplay, Patch } from './types';
+
+const SIZES = ['320x240', '240x240', '160x128'] as const;
+type Size = (typeof SIZES)[number];
+
+/** The limits the preview route accepts, rounded to the nearest whole number. */
+const clamp = (value: number, min: number, max: number) =>
+  Math.min(max, Math.max(min, Math.round(value)));
+
+export function DisplayEditor({ display, hasScreen, update }: {
+  display?: BodyDisplay;
+  /** A body without a screen channel has nowhere to put a caption. */
+  hasScreen: boolean;
+  update(p: Patch): void;
+}) {
+  const seed = display?.caption;
+  const [on, setOn] = useState(seed !== undefined);
+  const [lines, setLines] = useState(seed?.lines ?? 2);
+  const [maxChars, setMaxChars] = useState(seed?.maxChars ?? 40);
+  // Preview-only state: a sample sentence, the frame it is drawn on, and the
+  // object URL of the last answer.
+  const [sample, setSample] = useState('');
+  const [size, setSize] = useState<Size>('320x240');
+  const [preview, setPreview] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const objectUrl = useRef<string | null>(null);
+
+  useEffect(() => () => {
+    if (objectUrl.current) {
+      URL.revokeObjectURL(objectUrl.current);
+      objectUrl.current = null;
+    }
+  }, []);
+
+  /** Write the override. Off names `caption` so the merge drops it, and keeps
+   * every other key of the display (`anims`) intact. */
+  const write = (next: { on: boolean; lines: number; maxChars: number }) => {
+    const base = display ?? {};
+    update({
+      config: {
+        body: {
+          display: next.on
+            ? { ...base, caption: { lines: next.lines, maxChars: next.maxChars } }
+            : { ...base, caption: undefined },
+        },
+      },
+    });
+  };
+
+  const toggle = (checked: boolean) => {
+    setOn(checked);
+    write({ on: checked, lines, maxChars });
+  };
+
+  const changeLines = (raw: string) => {
+    const value = Number(raw);
+    if (!Number.isFinite(value)) return;
+    const next = clamp(value, 1, 4);
+    setLines(next);
+    if (on) write({ on, lines: next, maxChars });
+  };
+
+  const changeMaxChars = (raw: string) => {
+    const value = Number(raw);
+    if (!Number.isFinite(value)) return;
+    const next = clamp(value, 10, 200);
+    setMaxChars(next);
+    if (on) write({ on, lines, maxChars: next });
+  };
+
+  const runPreview = async () => {
+    const text = sample.trim();
+    if (!text || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await fetch('/api/screen/preview', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Bot-Reborn': '1' },
+        body: JSON.stringify({ text: sample, lines, maxChars, size }),
+      });
+      if (!res.ok) {
+        const answer = await res.json().catch(() => ({})) as { error?: unknown };
+        setError(typeof answer.error === 'string' ? answer.error : t('displayPreviewFailed'));
+        return;
+      }
+      const blob = await res.blob();
+      if (objectUrl.current) URL.revokeObjectURL(objectUrl.current);
+      objectUrl.current = URL.createObjectURL(blob);
+      setPreview(objectUrl.current);
+    } catch {
+      setError(t('displayPreviewFailed'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (!hasScreen) {
+    return (
+      <section className="display-editor">
+        <h3>{t('displayTitle')}</h3>
+        <p className="hint">{t('displayNeedsScreen')}</p>
+      </section>
+    );
+  }
+
+  return (
+    <section className="display-editor">
+      <h3>{t('displayTitle')}</h3>
+      <p className="hint">{t('displayHint')}</p>
+      <label className="display-toggle">
+        <input type="checkbox" checked={on} onChange={(e) => toggle(e.target.checked)} />
+        {t('displayCaption')}
+      </label>
+      <div className="display-row">
+        <label>
+          {t('displayLines')}
+          <input type="number" min={1} max={4} value={lines} onChange={(e) => changeLines(e.target.value)} />
+        </label>
+        <label>
+          {t('displayMaxChars')}
+          <input type="number" min={10} max={200} value={maxChars} onChange={(e) => changeMaxChars(e.target.value)} />
+        </label>
+        <label>
+          {t('displaySize')}
+          <select value={size} onChange={(e) => setSize(e.target.value as Size)}>
+            {SIZES.map((option) => <option key={option} value={option}>{option}</option>)}
+          </select>
+        </label>
+      </div>
+      <label>
+        {t('displaySample')}
+        <textarea
+          value={sample}
+          placeholder={t('displaySamplePlaceholder')}
+          onChange={(e) => setSample(e.target.value)}
+        />
+      </label>
+      <div className="display-row">
+        <button type="button" disabled={sample.trim() === '' || busy} onClick={runPreview}>
+          {busy ? t('displayPreviewing') : t('displayPreview')}
+        </button>
+      </div>
+      {error !== null && <p className="error" role="alert">{error}</p>}
+      {preview !== null && <img src={preview} alt={t('displayPreviewAlt')} />}
+    </section>
+  );
+}

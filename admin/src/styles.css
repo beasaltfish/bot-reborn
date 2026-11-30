@@ -131,6 +131,19 @@ table.criteria td:nth-child(2) input { width: 100%; box-sizing: border-box; }
 .module-card button.secondary { background: var(--panel); box-shadow: none; }
 .module-card button:disabled { opacity: 0.55; cursor: progress; box-shadow: none; }
 .body-cards { display: grid; gap: 12px; }
+/* The caption override: a body-level card beside the actions, with the preview
+   image under its controls. */
+.display-editor { display: grid; gap: 8px; padding: 12px 14px; border: 2px solid var(--line);
+  border-radius: 16px; background: var(--panel); }
+.display-editor h3 { margin: 0; font-family: var(--display); font-size: 18px; }
+.display-editor label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
+.display-editor label.display-toggle { flex-direction: row; align-items: center; gap: 8px; }
+.display-editor .display-row { display: flex; flex-wrap: wrap; gap: 12px; align-items: end; }
+.display-editor .display-row label { min-width: 90px; }
+.display-editor textarea { min-height: 3.5em; }
+.display-editor button { justify-self: start; }
+.display-editor img { max-width: 100%; border: 2px solid var(--line); border-radius: 10px;
+  image-rendering: pixelated; }
 .body-card { display: grid; grid-template-columns: auto 1fr auto; gap: 4px 10px; align-items: center; padding: 12px 14px;
   border: 2px solid var(--line); border-radius: 16px; background: var(--panel); cursor: pointer; }
 .body-card[data-selected="true"] { background: var(--fill); box-shadow: 3px 3px 0 var(--line); }
