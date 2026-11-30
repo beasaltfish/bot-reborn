@@ -57,6 +57,8 @@ function isWide(cp) {
  * A display cell: a CJK/fullwidth code point counts 1, ASCII 0.5. Everything
  * else (accented Latin, emoji) counts 1, which is the safe direction: it may
  * wrap earlier than a proportional font would, never later than the panel.
+ * This is `wrapCaption`'s budget; fitting the SVG uses the wider estimate
+ * below, because 0.5 cell is narrower than a capital Latin glyph really is.
  * @param {string} text
  * @returns {number}
  */
@@ -64,6 +66,19 @@ function cellLength(text) {
   let cells = 0;
   for (const ch of text) cells += (ch.codePointAt(0) ?? 0) < 0x80 ? 0.5 : 1;
   return cells;
+}
+
+/**
+ * The width a line is *drawn* at, in em: ASCII budgeted at 0.6 (wide capitals
+ * reach ~0.7–0.9 em) and everything else at 1. Used for the font fit and the
+ * clipping check only, so a wide Latin line cannot overflow above the floor.
+ * @param {string} text
+ * @returns {number}
+ */
+function fitLength(text) {
+  let width = 0;
+  for (const ch of text) width += (ch.codePointAt(0) ?? 0) < 0x80 ? 0.6 : 1;
+  return width;
 }
 
 /**
@@ -207,7 +222,7 @@ function escapeXml(text) {
  */
 function fontSizeFor(size, lines) {
   const margin = Math.max(3, Math.round(size.w * 0.04));
-  const widest = Math.max(0.5, ...lines.map((line) => cellLength(line)));
+  const widest = Math.max(0.5, ...lines.map((line) => fitLength(line)));
   const byWidth = (size.w - 2 * margin) / widest;
   const byHeight = (size.h * 0.4) / (0.9 + 1.3 * lines.length);
   const byPanel = size.h * 0.2;
@@ -239,7 +254,7 @@ function overlaySvg(size, lines, font, log, clipped) {
   // The wrap normally keeps every line inside the panel; only the floor can
   // push one wider. Say so once per size instead of on every 2 fps frame.
   const key = `${w}x${h}`;
-  const widest = Math.max(...shown.map((line) => cellLength(line)));
+  const widest = Math.max(...shown.map((line) => fitLength(line)));
   if (widest * fontPx > w - 2 * margin + 0.5 && !clipped.has(key)) {
     clipped.add(key);
     log(`caption: text is clipped at the ${MIN_FONT}px floor on ${key}`);
@@ -273,6 +288,12 @@ export function createCaptionRenderer({ font = FONT_STACK, quality = QUALITY, lo
 
   /** @param {Buffer | null} baseJpeg @param {FrameSize} size @param {string[]} lines */
   async function render(baseJpeg, size, lines) {
+    if (!Number.isFinite(size?.w) || size.w <= 0 || !Number.isFinite(size?.h) || size.h <= 0) {
+      throw new Error(`caption: frame size must be positive, got ${size?.w}x${size?.h}`);
+    }
+    if (!Array.isArray(lines)) {
+      throw new Error('caption: lines must be an array of strings');
+    }
     const w = Math.max(1, Math.round(size.w));
     const h = Math.max(1, Math.round(size.h));
     const overlay = overlaySvg({ w, h }, lines, font, log, clipped);
