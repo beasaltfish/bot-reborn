@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { request, createServer } from 'node:http';
 import WebSocket from 'ws';
+import sharp from 'sharp';
 import { createBrainServer } from '../../server/brain-server.js';
 import { createAdminApi, setupIdFor } from '../../server/admin-api.js';
 import { loadPlugins } from '../../server/plugin-bodies.js';
@@ -335,17 +336,45 @@ test('a caption preview answers with JPEG bytes, not JSON', async () => {
   }
 });
 
-test('a caption preview defaults to the 320x240 panel and keeps the frame short', async () => {
+test('a caption preview defaults to 320x240 and honours an explicit size', async () => {
   const r = await rig();
   try {
-    const res = await fetch(`http://127.0.0.1:${r.port}/api/screen/preview`, {
-      method: 'POST', headers: W,
-      body: JSON.stringify({ text: 'One line', lines: 1, maxChars: 20 }),
+    /** @param {any} body */
+    const frame = async (body) => {
+      const res = await fetch(`http://127.0.0.1:${r.port}/api/screen/preview`, {
+        method: 'POST', headers: W, body: JSON.stringify(body),
+      });
+      assert.equal(res.status, 200);
+      return sharp(Buffer.from(await res.arrayBuffer())).metadata();
+    };
+    // The no-size request is the author's 320×240 panel.
+    const byDefault = await frame({ text: 'One line', lines: 1, maxChars: 20 });
+    assert.equal(byDefault.width, 320);
+    assert.equal(byDefault.height, 240);
+    // And the size in the body really selects the frame: a handler that always
+    // drew the default would pass the magic-byte test and fail here.
+    const small = await frame({ text: 'One line', lines: 1, maxChars: 20, size: '160x128' });
+    assert.equal(small.width, 160);
+    assert.equal(small.height, 128);
+  } finally {
+    await r.server.close();
+  }
+});
+
+test('a caption preview refuses a wrong method and a body that is not JSON', async () => {
+  const r = await rig();
+  try {
+    const wrong = await fetch(`http://127.0.0.1:${r.port}/api/screen/preview`);
+    assert.equal(wrong.status, 405);
+    assert.match(wrong.headers.get('content-type') ?? '', /^application\/json/);
+    assert.equal(typeof (await wrong.json()).error, 'string');
+
+    const notJson = await fetch(`http://127.0.0.1:${r.port}/api/screen/preview`, {
+      method: 'POST', headers: W, body: 'not json',
     });
-    assert.equal(res.status, 200);
-    const bytes = Buffer.from(await res.arrayBuffer());
-    // The no-size request is the author's 320×240 panel: the JPEG header says so.
-    assert.deepEqual([...bytes.subarray(0, 3)], [0xff, 0xd8, 0xff]);
+    assert.equal(notJson.status, 400);
+    assert.match(notJson.headers.get('content-type') ?? '', /^application\/json/);
+    assert.equal(typeof (await notJson.json()).error, 'string');
   } finally {
     await r.server.close();
   }

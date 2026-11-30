@@ -26,27 +26,28 @@ const MAX_CAPTION_TEXT = 1000;
 const PREVIEW_SIZE = DEFAULT_SIZE;
 
 /**
- * Why a preview request cannot be drawn, or null when it can. One sentence,
- * because the admin shows it as it is.
+ * The frame size a preview names, or why it cannot be drawn. One sentence,
+ * because the admin shows it as it is. `frameSizes()` is resolved once here so
+ * the route renders exactly the size the validator accepted.
  * @param {any} input
- * @returns {string | null}
+ * @returns {{ size: { w: number, h: number } } | { error: string }}
  */
-function previewProblem(input) {
-  if (typeof input?.text !== 'string') return 'text must be a string';
+function previewRequest(input) {
+  if (typeof input?.text !== 'string') return { error: 'text must be a string' };
   const text = input.text.trim();
-  if (!text) return 'text must not be empty';
-  if (text.length > MAX_CAPTION_TEXT) return `text must be at most ${MAX_CAPTION_TEXT} characters`;
+  if (!text) return { error: 'text must not be empty' };
+  if (text.length > MAX_CAPTION_TEXT) return { error: `text must be at most ${MAX_CAPTION_TEXT} characters` };
   if (!Number.isInteger(input.lines) || input.lines < 1 || input.lines > 4) {
-    return 'lines must be a whole number from 1 to 4';
+    return { error: 'lines must be a whole number from 1 to 4' };
   }
   if (!Number.isInteger(input.maxChars) || input.maxChars < 10 || input.maxChars > 200) {
-    return 'maxChars must be a whole number from 10 to 200';
+    return { error: 'maxChars must be a whole number from 10 to 200' };
   }
-  const size = input.size === undefined ? PREVIEW_SIZE : input.size;
-  if (typeof size !== 'string' || !frameSizes().some((s) => sizeKey(s) === size)) {
-    return `size must be one of ${frameSizes().map(sizeKey).join(', ')}`;
-  }
-  return null;
+  const sizes = frameSizes();
+  const key = input.size === undefined ? PREVIEW_SIZE : input.size;
+  const size = typeof key === 'string' ? sizes.find((s) => sizeKey(s) === key) : undefined;
+  if (!size) return { error: `size must be one of ${sizes.map(sizeKey).join(', ')}` };
+  return { size: { w: size.w, h: size.h } };
 }
 
 /**
@@ -87,8 +88,9 @@ function verbsOfBody(config) {
  *   `modules` is the catalogue the brain read at startup, and `bodiesDir` is
  *   where an install writes it; with neither, nothing can be installed.
  *   `captionRenderer` is injectable so a test can fail a draw without sharp;
- *   without it the caption module is imported on first use, so a brain that
- *   cannot load sharp still serves every other route.
+ *   without it the caption module is imported on first use. The 501 around that
+ *   import is defensive: robot.js loads sharp at boot, so it normally cannot
+ *   fail, and it only covers a module that will not evaluate after boot.
  */
 export function createAdminApi(opts) {
   const check = createCheckApi({ fetch: opts.fetch, timeoutMs: opts.checkTimeoutMs });
@@ -307,20 +309,23 @@ export function createAdminApi(opts) {
     if (path === '/api/screen/preview') {
       if (req.method !== 'POST') return send(405, { error: 'method not allowed' });
       let input;
-      try { input = await readJson(req); } catch { return send(400, { error: 'the preview request must be JSON' }); }
-      const problem = previewProblem(input);
-      if (problem) return send(400, { error: problem });
-      const key = input.size === undefined ? PREVIEW_SIZE : input.size;
-      const size = frameSizes().find((s) => sizeKey(s) === key);
-      if (!size) return send(400, { error: 'size must be one of the frame sizes' });
+      try {
+        input = await readJson(req);
+      } catch (error) {
+        return send(/** @type {any} */ (error).status ?? 400, { error: /** @type {Error} */ (error).message });
+      }
+      const request = previewRequest(input);
+      if ('error' in request) return send(400, { error: request.error });
+      const { size } = request;
 
       let caption;
       try {
         caption = await loadCaption();
       } catch {
-        // sharp is a native module: a build without it must not take the
-        // preview route down with a throw, and must say what is missing.
-        return send(501, { error: 'caption rendering is unavailable: the sharp module did not load' });
+        // Defensive only: robot.js already loads this module (and sharp) at
+        // boot, so it normally evaluates. A module that will not load after
+        // boot answers in one sentence instead of throwing out of the handler.
+        return send(501, { error: 'caption rendering is unavailable: the caption module did not load' });
       }
       try {
         const renderer = opts.captionRenderer
