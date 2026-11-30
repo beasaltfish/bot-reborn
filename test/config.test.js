@@ -2,8 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { CONFIG_KEY, STICKY, REFLEX_TOOLS, defaultConfig, loadConfig, saveConfig, resetSticky, layerReady,
   reflexReady, reflexMissing, normalizeReflex, DEFAULT_STATE } from '../core/config.js';
-import { buildSystemPrompt } from '../core/brain.js';
-import { resolveBody } from '../core/bodies.js';
+import { buildSystemPrompt, toolsOf } from '../core/brain.js';
+import { TEMPLATES, registerPlugins, resolveBody } from '../core/bodies.js';
+import { switchBody } from '../core/body-switch.js';
 
 /** A localStorage stand-in. The real one is not available in node, and every
  * function under test takes it as a parameter for exactly this reason. */
@@ -103,7 +104,10 @@ test('unreadable storage yields defaults rather than throwing', () => {
 test('save then load round-trips every field', () => {
   const storage = fakeStorage();
   /** @type {import('../core/config.js').Config} */
-  const cfg = { ...defaultConfig(), lang: 'zh', replyLang: 'en', bargeIn: false };
+  // `reply` is written out here because it is one of the fields the load path
+  // fills from the body when the file does not say: an absent one does not
+  // round-trip as absent, it round-trips as the preset's answer.
+  const cfg = { ...defaultConfig(), lang: 'zh', replyLang: 'en', bargeIn: false, reply: 'tts' };
   cfg.tts.voice = 'alloy';
   saveConfig(cfg, storage);
   assert.deepEqual(loadConfig(storage), cfg);
@@ -193,6 +197,257 @@ test('persona: empty by default, a stored string kept, anything else empty', () 
   assert.equal(read('一块面包板'), '一块面包板');
   assert.equal(read(42), '');
   assert.equal(loadConfig(fakeStorage({ [CONFIG_KEY]: '{}' })).persona, '');
+});
+
+// --- reply ----------------------------------------------------------------
+
+test('a character with no stored reply answers the way its body is meant to', () => {
+  // `reply` belongs to the character (spec §5.3), so the file need not carry
+  // it: an old character follows its preset, which is exactly what it did
+  // before the field existed. A new character starts as `none`, so `tts`.
+  const read = (/** @type {any} */ body) => loadConfig(fakeStorage({ [CONFIG_KEY]: JSON.stringify({ body }) }));
+  assert.equal(defaultConfig().body.id, 'none');
+  assert.equal('reply' in defaultConfig(), false, 'the default answers "follow the body", not "tts"');
+  assert.equal(read({ id: 'none' }).reply, 'tts');
+  assert.equal(read({ id: 'toy' }).reply, 'tts');
+  assert.equal(read({ id: 'tarot' }).reply, 'tts');
+  assert.equal(read({ id: 'pet' }).reply, 'clips');
+  // A body of one's own follows the template it copied.
+  assert.equal(read({ id: 'my-dog', template: 'pet', tools: [] }).reply, 'clips');
+  // No body key at all is the old car, and a car speaks.
+  assert.equal(loadConfig(fakeStorage({ [CONFIG_KEY]: JSON.stringify({ wakeWord: true }) })).reply, 'tts');
+});
+
+test('a stored reply is kept, and one the body refuses is not', () => {
+  const load = (/** @type {Record<string, unknown>} */ config) =>
+    loadConfig(fakeStorage({ [CONFIG_KEY]: JSON.stringify(config) }));
+  // Kept as written, even against the preset: a pet body can speak.
+  assert.equal(load({ reply: 'tts', body: { id: 'pet' } }).reply, 'tts');
+  assert.equal(load({ reply: 'clips', body: { id: 'toy' } }).reply, 'clips');
+  // Not a reply at all: refused rather than repaired, and the preset decides.
+  for (const reply of ['loud', 42, '', null]) {
+    assert.equal(load({ reply, body: { id: 'pet' } }).reply, 'clips', JSON.stringify(reply));
+    assert.equal(load({ reply, body: { id: 'toy' } }).reply, 'tts', JSON.stringify(reply));
+  }
+});
+
+test('a body that cannot speak refuses a stored tts, and is given clips', (t) => {
+  // `replyProblem`'s other half: tts needs the speak capability. The preset
+  // default for such a body is tts too, so the fallback itself has to be
+  // checked, or the character would be left with a reply its body cannot carry.
+  const mute = {
+    ...structuredClone(TEMPLATES.none), id: 'mute-box', label: { en: 'Mute box', zh: '哑盒子' },
+    capabilities: /** @type {any} */ (['hear']), channels: /** @type {any} */ (['audio-in']),
+    constraints: ['You cannot speak.'],
+  };
+  registerPlugins({ 'mute-box': mute });
+  t.after(() => registerPlugins({}));
+  const c = loadConfig(fakeStorage({ [CONFIG_KEY]: JSON.stringify({ reply: 'tts', body: { id: 'mute-box', template: 'mute-box' } }) }));
+  assert.equal(c.reply, 'clips');
+});
+
+// --- the old character file -----------------------------------------------
+
+test('an old body.actions is read as tools, and resolves the same actions', () => {
+  // `actions` was the character's key for its own tools until 2026-11-30. It
+  // still names the same thing, so an old file keeps working and the next
+  // write saves it under the new key.
+  const actions = [{
+    name: 'pose',
+    label: { en: 'Pose', zh: '做个动作' },
+    say: 'Sit.',
+    args: { type: 'object', properties: { name: { enum: ['sit'] } } },
+    run: [{ verb: 'pose', args: { pose: '$name' } }],
+  }];
+  const c = loadConfig(fakeStorage({ [CONFIG_KEY]: JSON.stringify({ body: { id: 'my-dog', actions } }) }));
+  assert.equal(c.body.id, 'my-dog');
+  assert.deepEqual(c.body.tools, actions);
+  assert.equal('actions' in c.body, false, 'the old key is gone once read');
+  assert.deepEqual(resolveBody(c.body.id, c.body).actions.map((a) => a.name), ['pose']);
+});
+
+test('an old body.prompts.rules replaces the preset constraints, as it did before', () => {
+  // `prompts.rules` was never an addition: it said this body's facts instead
+  // of the template's. Reading it as `extraConstraints` would leave the
+  // preset's wheels and duration rules in a dog's prompt.
+  const body = { id: 'toy', prompts: { rules: ['Only a dog.'] } };
+  const c = loadConfig(fakeStorage({ [CONFIG_KEY]: JSON.stringify({ body }) }));
+  assert.deepEqual(c.body.constraints, ['Only a dog.']);
+  assert.equal('prompts' in c.body, false);
+  const resolved = resolveBody(c.body.id, c.body);
+  const prompt = buildSystemPrompt({ replyLang: null, body: resolved });
+  assert.match(prompt, /Only a dog\./);
+  assert.doesNotMatch(prompt, /If the user wants you to move, you MUST call a tool/,
+    'the preset rule is replaced, not appended');
+  assert.doesNotMatch(prompt, /duration_ms: default 600/);
+});
+
+test('an old body.prompts.voice becomes the persona of a body of one\'s own', () => {
+  // The five presets seed the prompt from `PRESET_PERSONA`; a body of one's
+  // own has no seed, so the voice it used to carry is the only persona it has.
+  const c = loadConfig(fakeStorage({ [CONFIG_KEY]: JSON.stringify({
+    body: { id: 'my-dog', template: 'pet', tools: [], prompts: { voice: 'You are Rex.' } },
+  }) }));
+  assert.equal(c.persona, 'You are Rex.');
+  const prompt = buildSystemPrompt({
+    replyLang: null, persona: c.persona, body: resolveBody(c.body.id, c.body),
+  });
+  assert.ok(prompt.startsWith('You are Rex.'));
+});
+
+test('the whole old character file migrates: actions, voice, rules and no reply', () => {
+  // A file as it was written before 2026-11-30, with every legacy key at once
+  // and no `reply`: `actions` was the tools list, `prompts.voice` the persona,
+  // `prompts.rules` the constraints replacement, and the answer mode came from
+  // the preset. Each key has its own test above; this one proves they migrate
+  // together, and that the file the next save writes keeps the result.
+  const actions = [{
+    name: 'pose',
+    label: { en: 'Pose', zh: '做个动作' },
+    say: 'Sit.',
+    args: { type: 'object', properties: { name: { enum: ['sit'] } } },
+    run: [{ verb: 'pose', args: { pose: '$name' } }],
+  }];
+  const storage = fakeStorage({ [CONFIG_KEY]: JSON.stringify({
+    body: {
+      id: 'my-dog',
+      template: 'pet',
+      actions,
+      prompts: { voice: 'You are Rex.', rules: ['Only a dog.'] },
+    },
+  }) });
+
+  const c = loadConfig(storage);
+  assert.equal(c.body.id, 'my-dog');
+  assert.deepEqual(c.body.tools, actions, 'actions become tools');
+  assert.equal('actions' in c.body, false, 'the old key is gone once read');
+  assert.equal('prompts' in c.body, false, 'the old key is gone once read');
+  assert.equal(c.persona, 'You are Rex.', 'the old voice is the persona');
+  assert.deepEqual(c.body.constraints, ['Only a dog.'], 'the old rules replace the pet\'s facts');
+  assert.equal(c.reply, 'clips', 'the pet preset answers, and the file did not say otherwise');
+
+  // The resolved body is the one character all of this describes: its own tool,
+  // the replacement facts, and no trace of the preset's constraints in the
+  // assembled prompt.
+  const resolved = resolveBody(c.body.id, c.body);
+  assert.deepEqual(resolved.actions.map((a) => a.name), ['pose']);
+  assert.deepEqual(resolved.constraints, ['Only a dog.']);
+  const prompt = buildSystemPrompt({ replyLang: null, persona: c.persona, body: resolved });
+  assert.ok(prompt.startsWith('You are Rex.'));
+  assert.match(prompt, /Only a dog\./);
+  assert.doesNotMatch(prompt, /call\s+`pose` with that pose/, 'the pet rule is replaced, not appended');
+
+  // Load → save → load keeps every migrated field under its new name.
+  saveConfig(c, storage);
+  const again = loadConfig(storage);
+  assert.deepEqual(again.body.tools, actions);
+  assert.deepEqual(again.body.constraints, ['Only a dog.']);
+  assert.equal(again.persona, 'You are Rex.');
+  assert.equal(again.reply, 'clips');
+  assert.equal('prompts' in again.body, false);
+  assert.equal('actions' in again.body, false);
+});
+
+test('an old body.prompts.voice does not override a preset or a written persona', () => {
+  const load = (/** @type {Record<string, unknown>} */ config) =>
+    loadConfig(fakeStorage({ [CONFIG_KEY]: JSON.stringify(config) }));
+  // A preset's voice is its `PRESET_PERSONA`; promoting it would drop the
+  // default creature the seed is made of.
+  assert.equal(load({ body: { id: 'pet', prompts: { voice: 'You are Rex.' } } }).persona, '');
+  // What the person wrote wins, always.
+  assert.equal(load({
+    persona: 'Mine.', body: { id: 'my-dog', tools: [], prompts: { voice: 'You are Rex.' } },
+  }).persona, 'Mine.');
+});
+
+test('a stored body keeps its own extra constraints and display', () => {
+  const display = { anims: 'pet', caption: { lines: 2, maxChars: 80 } };
+  const c = loadConfig(fakeStorage({ [CONFIG_KEY]: JSON.stringify({
+    body: { id: 'pet', extraConstraints: ['Call me Rex.'], display },
+  }) }));
+  assert.deepEqual(c.body.extraConstraints, ['Call me Rex.']);
+  assert.deepEqual(c.body.display, display);
+  const resolved = resolveBody(c.body.id, c.body);
+  assert.ok(resolved.constraints.includes('Call me Rex.'), 'appended to the pet\'s own facts');
+  assert.deepEqual(resolved.display, display);
+});
+
+test('a stored display: null removes the template\'s display, it does not re-inherit it', () => {
+  // `display: null` is the page's way of removing an override (a PATCH merges
+  // and cannot drop a key). Dropping it on read would put the template's own
+  // display back, so the removal would undo itself on the next load.
+  const c = loadConfig(fakeStorage({ [CONFIG_KEY]: JSON.stringify({
+    body: { id: 'pet', template: 'tarot', display: null },
+  }) }));
+  assert.equal('display' in c.body, true);
+  assert.equal(c.body.display, null);
+  const resolved = resolveBody(c.body.id, c.body);
+  assert.equal(resolved.id, 'pet');
+  assert.equal(resolved.template, 'tarot');
+  assert.equal(resolved.display, undefined, 'the tarot screen is not inherited');
+});
+
+test('a malformed tools entry is dropped on read, so it cannot crash the brain', () => {
+  // `resolveBody` reads each tool's name, so `tools: [null]` throws there — and
+  // every consumer (the robot at hello, the admin's list) calls it without a
+  // guard. A hand-edited file must not take the brain down: the bad list is
+  // dropped here and the template's tools apply. Refusing it stays
+  // `bodyProblem`'s job when a person writes the body.
+  const c = loadConfig(fakeStorage({ [CONFIG_KEY]: JSON.stringify({
+    body: { id: 'pet', tools: [null] }, persona: 'Mine.',
+  }) }));
+  assert.equal(c.body.id, 'pet');
+  assert.equal('tools' in c.body, false, 'the corrupt list is not handed on');
+  assert.equal(c.persona, 'Mine.');
+  assert.equal(c.reply, 'clips');
+  // What the consumers actually do with it: resolve, then offer the tools.
+  const body = resolveBody(c.body.id, c.body);
+  assert.doesNotThrow(() => resolveBody(c.body.id, c.body));
+  assert.deepEqual(body.actions.map((a) => a.name), ['pose', 'play_sound'], 'the pet\'s own tools');
+  assert.doesNotThrow(() => toolsOf(body));
+  assert.deepEqual(toolsOf(body).map((tool) => tool.function.name), ['pose', 'play_sound']);
+  assert.doesNotThrow(() => buildSystemPrompt({ replyLang: null, body }));
+});
+
+test('a malformed trigger entry is dropped on read too', () => {
+  // The same throw: `resolveBody` filters triggers by `t.action`.
+  const c = loadConfig(fakeStorage({ [CONFIG_KEY]: JSON.stringify({
+    body: { id: 'toy', triggers: [null] },
+  }) }));
+  assert.equal('triggers' in c.body, false);
+  assert.doesNotThrow(() => resolveBody(c.body.id, c.body));
+  assert.equal('tools' in c.body, false);
+});
+
+test('a constraints replacement survives a save and a load', () => {
+  // The legacy migration turns `prompts.rules` into `constraints`; the next
+  // write saves the new key, and reading it back must keep the replacement, or
+  // the preset's own facts return after a restart.
+  const store = fakeStorage({ [CONFIG_KEY]: JSON.stringify({
+    body: { id: 'toy', prompts: { rules: ['Only a dog.'] } },
+  }) });
+  const first = loadConfig(store);
+  assert.deepEqual(first.body.constraints, ['Only a dog.']);
+  saveConfig(first, store);
+  const second = loadConfig(store);
+  assert.deepEqual(second.body, first.body);
+  assert.deepEqual(resolveBody(second.body.id, second.body).constraints, ['Only a dog.']);
+
+  // When a page writes the new key beside a leftover `prompts`, the new key is
+  // the answer: it is where the replacement lives now.
+  const merged = loadConfig(fakeStorage({ [CONFIG_KEY]: JSON.stringify({
+    body: { id: 'toy', constraints: ['New.'], prompts: { rules: ['Old.'] } },
+  }) }));
+  assert.deepEqual(merged.body.constraints, ['New.']);
+});
+
+test('an extra-constraints list that is not a list of strings is dropped', () => {
+  // Load is not the place to refuse a body — that is `bodyProblem`, when it is
+  // written. A list a prompt cannot join is not a list, so it costs that key.
+  for (const extraConstraints of ['one line', ['ok', 3], 42]) {
+    const c = loadConfig(fakeStorage({ [CONFIG_KEY]: JSON.stringify({ body: { id: 'pet', extraConstraints } }) }));
+    assert.equal('extraConstraints' in c.body, false, JSON.stringify(extraConstraints));
+  }
 });
 
 test('reflex is off by default: no layer and no question', () => {
@@ -371,7 +626,9 @@ test('an unknown id falls to none, and does not throw', () => {
 
 test('a known body keeps its id and the rest of the patch', () => {
   // The stored value is the patch, not a resolved body: no template is
-  // flattened in, and no key the file did not have is invented.
+  // flattened in, and no key the file did not have is invented. An old
+  // `prompts.rules` is the one key that is rewritten on the way in: it becomes
+  // the constraints it always was.
   const body = {
     id: 'pet',
     template: 'pet',
@@ -380,7 +637,13 @@ test('a known body keeps its id and the rest of the patch', () => {
     triggers: [{ on: 'button', action: 'pose' }],
   };
   const c = loadConfig(fakeStorage({ [CONFIG_KEY]: JSON.stringify({ body: { ...body, wheels: true } }) }));
-  assert.deepEqual(c.body, body);
+  assert.deepEqual(c.body, {
+    id: 'pet',
+    template: 'pet',
+    label: { en: 'Rex', zh: '雷克斯' },
+    constraints: ['Only a dog.'],
+    triggers: [{ on: 'button', action: 'pose' }],
+  });
 });
 
 test('a malformed prompts patch is dropped, and the template\'s own words apply', () => {
@@ -404,38 +667,74 @@ test('a malformed prompts patch is dropped, and the template\'s own words apply'
   }
 });
 
-test('the page\'s "use the template" sends actions: null, which reads as inherited', () => {
-  // A PATCH merges and cannot drop a key, so the admin removes the override by
-  // sending null. It is not an actions list, so the next read drops it and the
-  // template's own actions apply again; an emptied trigger list stays explicit.
+test('a malformed prompts.rules does not cost an old body its voice', () => {
+  // `promptsOf` drops the whole key when `rules` is not a list, because the
+  // prompt joins it. The persona is a separate fact and used to be recovered
+  // from the same object: a bad rules value must not silently erase the voice a
+  // body of one's own carried.
   const c = loadConfig(fakeStorage({ [CONFIG_KEY]: JSON.stringify({
-    body: { id: 'toy', actions: null, triggers: [] },
+    body: { id: 'my-dog', template: 'pet', tools: [], prompts: { voice: 'You are Rex.', rules: 'text' } },
   }) }));
-  assert.equal('actions' in c.body, false);
-  assert.deepEqual(c.body.triggers, []);
-  assert.deepEqual(resolveBody(c.body.id, c.body).actions.map((a) => a.name), ['move', 'cruise', 'stop', 'play_sound']);
+  assert.equal(c.persona, 'You are Rex.');
 });
 
-test('a body that carries actions is kept as written, id included', () => {
-  // A body of one's own is told apart by carrying actions (or by naming the
+test('the page\'s "use the template" sends null, which reads as inherited', () => {
+  // A PATCH merges and cannot drop a key, so the admin removes the override by
+  // sending null. It is not a tools list, so the next read drops it and the
+  // template's own actions apply again; an emptied trigger list stays explicit.
+  // Both names are read: `tools` is the key, `actions` is what a page built
+  // before the rename sends.
+  for (const key of ['tools', 'actions']) {
+    const c = loadConfig(fakeStorage({ [CONFIG_KEY]: JSON.stringify({
+      body: { id: 'toy', [key]: null, triggers: [] },
+    }) }));
+    assert.equal(key in c.body, false, key);
+    assert.equal('tools' in c.body, false);
+    assert.deepEqual(c.body.triggers, []);
+    assert.deepEqual(resolveBody(c.body.id, c.body).actions.map((a) => a.name), ['move', 'cruise', 'stop', 'play_sound']);
+  }
+  // A stale `actions` list does not undo the `tools: null` a page sent after
+  // the rename: once the file has the new key, it is the one that answers.
+  const renamed = loadConfig(fakeStorage({ [CONFIG_KEY]: JSON.stringify({
+    body: { id: 'toy', tools: null, actions: [{ name: 'stop', run: [{ verb: 'halt' }] }] },
+  }) }));
+  assert.equal('tools' in renamed.body, false);
+  assert.deepEqual(resolveBody(renamed.body.id, renamed.body).actions.map((a) => a.name),
+    ['move', 'cruise', 'stop', 'play_sound']);
+});
+
+test('a switch to a template is not undone by a stale actions list on disk', () => {
+  // The page's switch writes `tools: null`; a PATCH merge can leave the old
+  // `actions` array beside it. The null is the key's answer, so the template's
+  // own tools apply rather than the list the character is leaving behind.
+  const stale = { name: 'stop', label: { en: 'Stop', zh: '停' }, say: 'Stop.', run: [{ verb: 'halt' }] };
+  const { body } = switchBody({ id: 'none', template: 'none' }, 'pet', [], (id) => id === 'none' || id === 'pet', () => null);
+  const c = loadConfig(fakeStorage({ [CONFIG_KEY]: JSON.stringify({ body: { ...body, actions: [stale] } }) }));
+  assert.equal('tools' in c.body, false);
+  assert.equal('actions' in c.body, false);
+  assert.deepEqual(resolveBody(c.body.id, c.body).actions.map((a) => a.name), ['pose', 'play_sound']);
+});
+
+test('a body that carries tools is kept as written, id included', () => {
+  // A body of one's own is told apart by carrying tools (or by naming the
   // template it copied), not by its id, so an id the templates do not know is
   // not a typo in this case. The admin reads the id back, so rewriting it to
   // `none` made a user body show as "Voice only".
-  const actions = [{
+  const tools = [{
     name: 'pose',
     label: { en: 'Pose', zh: '做个动作' },
     say: 'Sit.',
     args: { type: 'object', properties: { name: { enum: ['sit'] } } },
     run: [{ verb: 'pose', args: { pose: '$name' } }],
   }];
-  const body = { id: 'my-dog', template: 'pet', label: { en: 'My dog', zh: '我的狗' }, actions };
+  const body = { id: 'my-dog', template: 'pet', label: { en: 'My dog', zh: '我的狗' }, tools };
   const c = loadConfig(fakeStorage({ [CONFIG_KEY]: JSON.stringify({ body }) }));
   assert.equal(c.body.id, 'my-dog');
-  assert.deepEqual(c.body.actions, actions);
+  assert.deepEqual(c.body.tools, tools);
   assert.equal(c.body.template, 'pet');
   assert.deepEqual(c.body.label, body.label);
 
-  // An id with no actions and no template is still a typo, not a body.
+  // An id with no tools and no template is still a typo, not a body.
   const typo = loadConfig(fakeStorage({ [CONFIG_KEY]: JSON.stringify({ body: { id: 'my-dog' } }) }));
   assert.equal(typo.body.id, 'none');
 

@@ -15,7 +15,7 @@ test('the BME280 body loads with a device resource and a returning sample', () =
   const body = bodies['bme280-readings'];
   assert.ok(body);
   assert.equal(body.adoptable, false);
-  assert.equal(body.firmware, null);
+  assert.equal('firmware' in body, false, 'a bench body carries no firmware');
   const resources = body.resources ?? [];
   const command = /** @type {any} */ (body.commands?.[0]);
   assert.deepEqual(resources.map((resource) => [resource.kind, resource.driver, resource.address]), [['device', 'bme280', 119]]);

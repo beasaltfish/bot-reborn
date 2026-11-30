@@ -8,7 +8,7 @@
 
 import { commandProblem } from './io-program.js';
 import { behaviorsProblem } from './behaviors.js';
-import { TEMPLATES, bodyProblem } from './bodies.js';
+import { TEMPLATES, bodyProblem, toolsProblem, triggersProblem } from './bodies.js';
 
 /** A plugin id names a directory and reaches `config.body.template`. */
 export const ID = /^[a-z][a-z0-9_-]*$/;
@@ -203,76 +203,214 @@ export function wiringProblem(wiring, resources) {
 }
 
 /**
+ * The sections a manifest may nest. A v1 file carries their keys flat, so both
+ * readings meet here and the rest of the loader sees one shape.
+ */
+const HARDWARE_KEYS = /** @type {const} */ (['capabilities', 'ways', 'channels', 'resources']);
+const TOOL_KEYS = /** @type {const} */ (['examples', 'commands', 'triggers']);
+
+/** The voice-only shape, copied so a manifest cannot edit the template. */
+function voiceOnly() {
+  return {
+    capabilities: structuredClone(TEMPLATES.none.capabilities),
+    ways: structuredClone(TEMPLATES.none.ways),
+    channels: structuredClone(TEMPLATES.none.channels),
+  };
+}
+
+/** The channel each capability needs. `move` rides the motors, not a channel. */
+const CHANNEL_OF = /** @type {Record<string, string | undefined>} */ ({
+  hear: 'audio-in', speak: 'audio-out', show: 'screen',
+});
+
+/**
+ * The channels a capability list implies, once each and in declaration order.
+ * A v1 file that named `show` before channels existed meant a screen; filling
+ * in the voice-only pair instead would make `crossProblem` refuse a body the
+ * author never wrote wrongly.
+ * @param {unknown} capabilities
+ * @returns {string[] | null} null when there is no list to derive from
+ */
+function channelsOf(capabilities) {
+  if (!Array.isArray(capabilities)) return null;
+  return [...new Set(capabilities
+    .map((capability) => CHANNEL_OF[String(capability)])
+    .filter((channel) => channel !== undefined))];
+}
+
+/**
+ * One manifest, read into the four sections, whether the file nests them or
+ * carries the v1 flat keys. Pure and in memory only: the file on disk is not
+ * rewritten here, so an installed module keeps working without a migration.
+ *
+ * A section that is present but is not an object is refused by name; the
+ * checks on what a section contains live in `manifestProblem`, which is the
+ * gate a loader calls next. A flat key is folded into its section and removed
+ * from the top level, so a normalized manifest is not two copies of one fact.
+ * @param {unknown} raw
+ * @returns {{ manifest: Record<string, any> } | { problem: string }}
+ */
+export function normalizeManifest(raw) {
+  if (!isObject(raw)) return { problem: 'body.json is not an object' };
+  for (const section of /** @type {const} */ (['hardware', 'tools'])) {
+    if (raw[section] !== undefined && !isObject(raw[section])) {
+      return { problem: `${section} must be an object` };
+    }
+  }
+
+  // A nested section wins over the flat key of the same name; a file that says
+  // both is not merged, because two sources for one fact cannot be kept true.
+  const nestedHardware = isObject(raw.hardware) ? raw.hardware : null;
+  const nestedTools = isObject(raw.tools) ? raw.tools : null;
+  const hardware = nestedHardware ?? raw;
+  const tools = nestedTools ?? raw;
+  const defaults = voiceOnly();
+  // A file with neither capabilities nor channels gets the voice-only shape; one
+  // that named capabilities but no channels (the v1 flat spelling) gets the
+  // channels those capabilities need. Guessing voice-only there would make
+  // `show` fail `crossProblem` for a body its author wrote correctly.
+  const derivedChannels = channelsOf(hardware.capabilities);
+
+  const manifest = /** @type {Record<string, any>} */ ({
+    ...raw,
+    hardware: {
+      // A key this stage does not know is kept: the normalized manifest is what
+      // a save writes back, and dropping an author's field silently is data
+      // loss — `bodyFrom` ignores what it does not read anyway.
+      ...(nestedHardware ?? {}),
+      capabilities: hardware.capabilities === undefined
+        ? defaults.capabilities : hardware.capabilities,
+      ways: hardware.ways === undefined ? defaults.ways : hardware.ways,
+      channels: hardware.channels === undefined
+        ? (derivedChannels ?? defaults.channels) : hardware.channels,
+      ...(hardware.resources !== undefined ? { resources: hardware.resources } : {}),
+    },
+    tools: {
+      ...(nestedTools ?? {}),
+      ...(tools.examples !== undefined ? { examples: tools.examples } : {}),
+      ...(tools.commands !== undefined ? { commands: tools.commands } : {}),
+      ...(tools.triggers !== undefined ? { triggers: tools.triggers } : {}),
+    },
+  });
+  // The flat aliases are now in the sections; keeping both would let a later
+  // edit change one and not the other.
+  for (const key of [...HARDWARE_KEYS, ...TOOL_KEYS]) delete manifest[key];
+  return { manifest };
+}
+
+/**
  * The manifest's own claims, before the body is built. Each phrase is one line
  * and names the field, because the caller prefixes it with the directory.
+ *
+ * The order is the one a person reads: what it is, the hardware it declares,
+ * the commands and behaviors that touch it, the tools built on those, and
+ * finally the wiring. The body checks run on the body this file builds, so a
+ * manifest cannot pass here and then fail to run.
  * @param {any} manifest
  * @returns {string | null}
  */
 export function manifestProblem(manifest) {
-  if (!isObject(manifest)) return 'body.json is not an object';
-  const { id } = manifest;
+  const read = normalizeManifest(manifest);
+  if ('problem' in read) return read.problem;
+  const { manifest: m } = read;
+
+  const { id } = m;
   if (!isText(id) || !ID.test(id)) return `"${String(id)}" is not a plugin id`;
 
-  const { label } = manifest;
+  const { label } = m;
   if (!isObject(label) || !isText(label.en) || !isText(label.zh)) {
     return 'label needs an en and a zh name';
   }
 
-  const { parts } = manifest;
+  const { parts } = m;
   if (!Array.isArray(parts) || parts.length === 0 || parts.some((part) => !isText(part))) {
     return 'parts must be a list of part names';
   }
 
-  const badResources = resourcesProblem(manifest.resources);
+  const hardware = /** @type {Record<string, any>} */ (m.hardware);
+  const tools = /** @type {Record<string, any>} */ (m.tools);
+
+  const badResources = resourcesProblem(hardware.resources);
   if (badResources) return badResources;
-  const badCommands = commandsProblem(manifest.commands, manifest.resources);
+  const badCommands = commandsProblem(tools.commands, hardware.resources);
   if (badCommands) return badCommands;
-  const badBehaviors = behaviorsProblem(manifest.behaviors, {
-    resources: manifest.resources,
-    commands: manifest.commands,
+  const badBehaviors = behaviorsProblem(m.behaviors, {
+    resources: hardware.resources,
+    commands: tools.commands,
   });
   if (badBehaviors) return badBehaviors;
 
-  // An example is an action the character may end up owning, so it is judged by
-  // the same checker as a hand-written one, on the body this manifest builds.
-  // The prefix says where the fault is: `commands` are checked above, and these
-  // are the manifest's own suggestion of what a person can say.
-  if (manifest.examples !== undefined && !Array.isArray(manifest.examples)) {
+  // A section that is the wrong kind is named as a section. `bodyProblem` would
+  // refuse these too, but as "no actions list" — a sentence that does not say
+  // which part of the file to open.
+  if (tools.examples !== undefined && !Array.isArray(tools.examples)) {
     return 'examples must be a list of actions';
   }
-  const badExample = bodyProblem({ ...bodyFrom(manifest), actions: manifest.examples ?? [] });
-  if (badExample) return `examples: ${badExample}`;
+  if (tools.triggers !== undefined && !Array.isArray(tools.triggers)) {
+    return 'tools.triggers must be a list of triggers';
+  }
 
-  return wiringProblem(manifest.wiring, manifest.resources);
+  const body = bodyFrom(m);
+  // The two halves of the tools section are named by their own file keys: a
+  // trigger fault is `tools.triggers`, an action fault is `examples`. Reading
+  // them apart is why `triggersProblem` exists as its own check.
+  const badTriggers = triggersProblem(body);
+  if (badTriggers) return `tools.triggers: ${badTriggers}`;
+  // An example is an action the character may end up owning, so it is judged by
+  // the same checker as a hand-written one, on the body this manifest builds —
+  // with the triggers set aside, since they were just judged above.
+  const badTools = toolsProblem({ ...body, triggers: [] });
+  if (badTools) return `examples: ${badTools}`;
+  const badBody = bodyProblem(body);
+  if (badBody) return badBody;
+
+  return wiringProblem(m.wiring, hardware.resources);
 }
 
 /**
- * The body a manifest describes, built on the voice-only template: a plugin
- * adds commands, not abilities, so it hears and speaks exactly like the bare
- * board it is flashed onto. `resources` is the table a command's `pin` name
- * resolves against, so it travels with the commands; `parts` is kept for the
- * simulator, which seats the devices; the manifest carries no firmware of its
- * own.
+ * The body a manifest describes, flattened from its sections. A manifest that
+ * names no hardware gets the voice-only shape: a plugin adds commands, not
+ * abilities, so it hears and speaks exactly like the bare board it is flashed
+ * onto. `resources` is the table a command's `pin` name resolves against, so it
+ * travels with the commands; `parts` is kept for the simulator, which seats the
+ * devices; the manifest carries no firmware of its own.
+ *
+ * The input may be v1 flat or v2 nested: `normalizeManifest` is applied here as
+ * well as by the caller so a direct `bodyFrom(manifest)` reads the same file.
  * @param {any} manifest
  * @returns {import('./bodies.js').Body}
  */
 export function bodyFrom(manifest) {
-  const adoptable = manifest.adoptable !== false;
+  const read = normalizeManifest(manifest);
+  const m = 'manifest' in read ? read.manifest : manifest;
+  const hardware = isObject(m.hardware) ? m.hardware : {};
+  const tools = isObject(m.tools) ? m.tools : {};
+  const base = structuredClone(TEMPLATES.none);
+  const adoptable = m.adoptable !== false;
   return {
-    ...structuredClone(TEMPLATES.none),
-    id: manifest.id,
-    label: { en: manifest.label.en, zh: manifest.label.zh },
-    parts: [...manifest.parts],
-    commands: structuredClone(manifest.commands),
-    resources: structuredClone(manifest.resources),
-    ...(manifest.behaviors ? { behaviors: structuredClone(manifest.behaviors) } : {}),
-    ...(typeof manifest.ending === 'string' ? { ending: manifest.ending } : {}),
+    ...base,
+    id: m.id,
+    label: { en: m.label.en, zh: m.label.zh },
+    parts: [...m.parts],
+    capabilities: structuredClone(hardware.capabilities === undefined
+      ? base.capabilities : hardware.capabilities),
+    ways: structuredClone(hardware.ways === undefined ? base.ways : hardware.ways),
+    channels: structuredClone(hardware.channels === undefined ? base.channels : hardware.channels),
+    constraints: structuredClone(m.constraints === undefined ? base.constraints : m.constraints),
+    commands: structuredClone(tools.commands),
+    resources: structuredClone(hardware.resources),
+    // The file says `examples`; the resolved body calls them `actions`.
+    actions: structuredClone(tools.examples ?? []),
+    ...(tools.triggers !== undefined ? { triggers: structuredClone(tools.triggers) } : {}),
+    ...(m.display !== undefined ? { display: structuredClone(m.display) } : {}),
+    ...(m.behaviors ? { behaviors: structuredClone(m.behaviors) } : {}),
+    ...(typeof m.ending === 'string' ? { ending: m.ending } : {}),
     // A bench body is wired and simulated, not worn by a character: it is
     // reached by no source, and it carries no firmware of its own.
-    ...(adoptable ? {} : { ways: [{ source: 'none', needs: [] }], firmware: null, adoptable: false }),
+    ...(adoptable ? {} : { ways: [{ source: 'none', needs: [] }], adoptable: false }),
     // What a person reads and what the bench draws travel with the body: a body
     // the page cannot see the wiring of is a body with no project.
-    ...(manifest.wiring ? { wiring: structuredClone(manifest.wiring) } : {}),
-    ...(manifest.note ? { note: { ...manifest.note } } : {}),
+    ...(m.wiring ? { wiring: structuredClone(m.wiring) } : {}),
+    ...(m.note ? { note: { ...m.note } } : {}),
   };
 }

@@ -16,7 +16,7 @@ import { adoptModule, switchBody } from '../core/body-switch.js';
 import { verbsOf } from '../core/actions.js';
 import { installModule } from './modules.js';
 import { BODIES_DIR } from './plugin-startup.js';
-import { saveBody } from './plugin-bodies.js';
+import { pluginManifests, saveBody } from './plugin-bodies.js';
 
 const MAX_BODY = 64 * 1024;
 
@@ -70,17 +70,23 @@ export function createAdminApi(opts) {
    * `pluginBodies()` at request time so an install shows up without a restart.
    * @returns {Array<Record<string, unknown>>}
    */
-  const moduleList = () => Object.values(opts.modules ?? {}).map((m) => ({
-    id: m.id,
-    label: { en: m.label.en, zh: m.label.zh },
-    parts: [...m.parts],
-    note: m.note ? { en: m.note.en, zh: m.note.zh } : null,
-    // The bench's half of the manifest: without it a module has no project.
-    ...(m.wiring ? { wiring: structuredClone(m.wiring) } : {}),
-    installed: Object.hasOwn(pluginBodies(), m.id),
-    examples: structuredClone(m.examples ?? []),
-    commands: (m.commands ?? []).map((command) => command.name),
-  }));
+  const moduleList = () => Object.values(opts.modules ?? {}).map((m) => {
+    // A module file is v1 flat or v2 sectioned; the catalogue keeps what it
+    // read, so both homes are consulted for its tools.
+    const examples = m.tools?.examples ?? m.examples ?? [];
+    const commands = m.tools?.commands ?? m.commands ?? [];
+    return {
+      id: m.id,
+      label: { en: m.label.en, zh: m.label.zh },
+      parts: [...m.parts],
+      note: m.note ? { en: m.note.en, zh: m.note.zh } : null,
+      // The bench's half of the manifest: without it a module has no project.
+      ...(m.wiring ? { wiring: structuredClone(m.wiring) } : {}),
+      installed: Object.hasOwn(pluginBodies(), m.id),
+      examples: structuredClone(examples),
+      commands: commands.map((command) => command.name),
+    };
+  });
 
   /**
    * @param {import('node:http').IncomingMessage} req
@@ -103,20 +109,33 @@ export function createAdminApi(opts) {
     }
     // The plugin bodies this brain loaded, with everything needed to build the
     // same body in the page: the label in both languages, the commands and the
-    // pins they may touch. All of it is local plugin data, none of it secret.
+    // pins they may touch, the examples an adoption writes, and the bench's
+    // wiring and note. All of it is local plugin data, none of it secret.
     // The page registers these bodies before drawing them, so `resolveBody`
     // agrees with the brain about `chosen`, `bodyProblem` and the actions box.
     if (path === '/api/bodies') {
       if (req.method !== 'GET') return send(405, { error: 'method not allowed' });
+      // The manifest the loader read, not just the fields a `Body` resolves to:
+      // saving a plugin back must not drop behaviors, ending, adoptable, display
+      // or constraints that the page would otherwise never see.
+      const manifests = pluginManifests();
       return send(200, Object.values(pluginBodies()).map((b) => ({
         id: b.id,
         label: { en: b.label.en, zh: b.label.zh },
         commands: b.commands ?? [],
         resources: b.resources ?? [],
+        // The manifest's tools as the model gets them: a plugin's examples
+        // become the body's actions. The page reads them to offer the same
+        // adoption a module does.
+        examples: structuredClone(b.actions ?? []),
         // A project needs the parts as well as the pins: without them the
         // workbench has a body it cannot draw.
         parts: b.parts ?? [],
         ...(b.wiring ? { wiring: structuredClone(b.wiring) } : {}),
+        ...(b.note ? { note: { ...b.note } } : {}),
+        // Absent for a body registered without going through the loader (a
+        // test, or an older brain): the page then saves what it can see.
+        ...(manifests[b.id] ? { manifest: structuredClone(manifests[b.id]) } : {}),
       })));
     }
     // The modules the repository ships, and a way to install one into this
@@ -174,12 +193,16 @@ export function createAdminApi(opts) {
       if (!character) return send(404, { error: `no character called ${characterId}` });
 
       const manifest = /** @type {any} */ (opts.modules ?? {})[id];
-      const examples = Array.isArray(manifest?.examples) ? manifest.examples : [];
+      // The module's examples, whether its file is v1 flat or v2 sectioned.
+      const offered = manifest?.tools?.examples ?? manifest?.examples;
+      const examples = Array.isArray(offered) ? offered : [];
       const patch = /** @type {any} */ (character.config?.body ?? {});
-      // The character's own actions, as the page carries them: what it merely
+      // The character's own tools, as the page carries them: what it merely
       // inherited belongs to the template it is leaving, and `core/` is the one
       // rule for both callers. The panel's copy has to say that in words.
-      const current = Array.isArray(patch.actions) ? patch.actions : [];
+      // `actions` is only how an old character file spelled the key.
+      const own = patch.tools ?? patch.actions;
+      const current = Array.isArray(own) ? own : [];
       const isTemplate = (/** @type {string} */ name) => Object.hasOwn(TEMPLATES, name);
       /** @type {(actions: any[]) => string | null} */
       const accepts = (actions) => {

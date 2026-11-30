@@ -210,14 +210,17 @@ body costs, and the actions the model may call.
 | Toy on wheels (`toy`) | hear, speak, move | `move`, `cruise`, `stop`, `play_sound` | toy, ESP32 board, mic, amp |
 | Dry run (`dry-run`) | hear, speak, move | the toy's four | nothing: every verb is logged, never sent |
 
-A body's actions are yours to edit. The **Body** tab holds them as
-JSON, and once you write your own the body keeps them instead of following the
-template; the model is then offered those actions, plus the fixed tools its
-template names (the language setting, for a body that speaks words), and the
-prompt is built from that body's own words. Nothing is compiled and nothing is
-flashed for this — an action is a program of the five verbs the hardware already
-answers (`drive`, `halt`, `voice`, `pose`, `draw`). The parts list is the other
-half: it is what to buy, and it is fixed by the template.
+A body's tools are yours to edit (the file key is `tools`; an older character
+may still say `actions`). The **Body** tab holds them as JSON, and once you write
+your own the body keeps them instead of following the template; the model is
+then offered those tools, plus the fixed tools its template names (the language
+setting, for a body that speaks words), and the prompt is built from that body's
+own constraints. Who the character is — its persona and whether the reply is
+spoken or sounded — belongs to the character file, not the body. Nothing is
+compiled and nothing is flashed for this: a tool is a program of the five verbs
+the hardware already answers (`drive`, `halt`, `voice`, `pose`, `draw`). The
+parts list is the other half: it is what to buy, and it is fixed by the
+template.
 
 A character with no body chosen is voice only; a character file written before
 this setting has no `body` key and is still the toy
@@ -254,7 +257,7 @@ LED module ships today. Installing again rewrites the commands, so a body that
 is already connected must pair again afterwards.
 
 A character file has no version number. An older brain reading a file written by
-a newer one silently drops the keys it does not know: a body's `actions`, for
+a newer one silently drops the keys it does not know: a body's `tools`, for
 instance, disappear with no error and the body falls back to its template. Keep
 the brain and the characters you wrote them with; there is no migration step to
 run on a downgrade.

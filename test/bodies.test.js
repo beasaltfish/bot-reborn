@@ -2,7 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   TEMPLATES, TEMPLATE_IDS, bodyById, bodyProblem, labelOf, pluginBodies, registerPlugins, resolveBody,
+  PRESET_PERSONA, crossProblem, defaultReply, displayProblem, hardwareProblem, replyProblem, toolsProblem,
+  triggersProblem,
 } from '../core/bodies.js';
+import { DEFAULT_PERSONA } from '../core/persona.js';
 import { pluginBody, pointCommand, pointResources } from './fixtures/plugin.js';
 
 /** Every template, in the admin's order. The table is the only list. */
@@ -24,6 +27,41 @@ test('the five templates exist, with unique ids and a preview each', () => {
   }
   assert.equal(bodyById('pet')?.actions.some((a) => a.name === 'pose'), true);
   assert.equal(bodyById('nope'), undefined);
+});
+
+test('a preset carries constraints and display, not persona or reply', () => {
+  const pet = TEMPLATES.pet;
+  assert.equal('reply' in pet, false);
+  assert.equal('prompts' in pet, false);
+  assert.equal('firmware' in pet, false);
+  assert.ok(pet.constraints.some((line) => line.includes('Never write words')));
+  assert.deepEqual(pet.channels, ['audio-in', 'audio-out', 'screen']);
+  assert.ok(pet.display);
+  assert.equal(pet.display.anims, 'pet');
+  assert.equal(PRESET_PERSONA.pet.startsWith(DEFAULT_PERSONA), true);
+  assert.match(PRESET_PERSONA.pet, /golden retriever/);
+  assert.equal(defaultReply('pet'), 'clips');
+  assert.equal(defaultReply('toy'), 'tts');
+});
+
+test('replyProblem refuses tts without speak', () => {
+  const still = TEMPLATES.none;
+  assert.equal(replyProblem('tts', still), null);
+  assert.equal(replyProblem('clips', still), null);
+  assert.match(replyProblem('tts', { ...still, capabilities: ['hear', 'show'] }) ?? '', /speak/);
+  assert.match(replyProblem('loud', still) ?? '', /tts|clips/);
+});
+
+test('resolveBody replaces tools, appends extra constraints, replaces display', () => {
+  const base = resolveBody('pet');
+  const own = resolveBody('pet', {
+    extraConstraints: ['Speak like a pirate.'],
+    display: { anims: 'cat', caption: { lines: 2, maxChars: 40 } },
+  });
+  assert.deepEqual(own.constraints.slice(0, base.constraints.length), base.constraints);
+  assert.equal(own.constraints.at(-1), 'Speak like a pirate.');
+  assert.ok(own.display);
+  assert.equal(own.display.anims, 'cat');
 });
 
 test('five templates say what today says: same actions, same names', () => {
@@ -121,6 +159,8 @@ test('the tool that writes config is not an action a body may take', () => {
 test('a trigger has to name an action the body actually has', () => {
   const tarot = structuredClone(TEMPLATES.tarot);
   assert.deepEqual(tarot.triggers, [{ on: 'shake', action: 'draw_card' }]);
+  assert.equal(triggersProblem(tarot), null);
+  assert.match(triggersProblem({ ...tarot, actions: [] }) ?? '', /draw_card/);
   assert.match(
     bodyProblem({ ...tarot, actions: [], triggers: [{ on: 'shake', action: 'draw_card' }] }) ?? '',
     /draw_card/,
@@ -188,25 +228,68 @@ test('a trigger has to be one the hardware can report', () => {
 });
 
 
-test('the prompt and reply are data the body has to carry', () => {
+test('constraints and channels are data the body has to carry', () => {
   const pet = row();
-  assert.match(bodyProblem({ ...pet, prompts: {} }) ?? '', /voice prompt/);
-  assert.match(bodyProblem({ ...pet, prompts: { voice: '', rules: [] } }) ?? '', /voice prompt/);
-  assert.match(bodyProblem({ ...pet, prompts: { voice: 'hi', rules: 'text' } }) ?? '', /list of strings/);
-  assert.match(bodyProblem({ ...pet, prompts: { voice: 'hi', rules: ['ok', 3] } }) ?? '', /list of strings/);
-  assert.match(bodyProblem({ ...pet, reply: 'voice' }) ?? '', /tts/);
-  assert.equal(bodyProblem({ ...pet, reply: 'clips', prompts: { voice: 'hi', rules: [] } }), null);
+  assert.match(bodyProblem({ ...pet, constraints: /** @type {any} */ ('text') }) ?? '', /constraints/);
+  assert.match(bodyProblem({ ...pet, constraints: ['ok', /** @type {any} */ (3)] }) ?? '', /constraints/);
+  assert.match(bodyProblem({ ...pet, channels: /** @type {any} */ ('screen') }) ?? '', /channels/);
+  assert.match(bodyProblem({ ...pet, channels: /** @type {any} */ (['telepathy']) }) ?? '', /telepathy/);
+  assert.match(bodyProblem({ ...pet, channels: ['audio-in', 'audio-out'] }) ?? '', /screen/);
+  assert.equal(bodyProblem(pet), null);
 });
 
-test('a string of rules survives resolveBody intact and is then refused', () => {
-  // The real entry point is `resolveBody`: spreading the string there would
-  // turn one paragraph into one rule per letter, which `bodyProblem` accepts.
+test('a constraint patch replaces the list; extraConstraints append', () => {
+  const own = resolveBody('pet', { constraints: ['Only a dog.'] });
+  assert.deepEqual(own.constraints, ['Only a dog.']);
+
+  const more = resolveBody('pet', { extraConstraints: ['Speak like a pirate.'] });
+  assert.deepEqual(more.constraints, [...TEMPLATES.pet.constraints, 'Speak like a pirate.']);
+});
+
+test('a malformed constraints patch survives resolveBody and is refused', () => {
+  // The real entry point is `resolveBody`: silently dropping the typo would
+  // make a body read as if it had said nothing, instead of refusing it.
   const mine = resolveBody('mine', {
     template: 'pet',
-    prompts: /** @type {any} */ ({ rules: 'Say it plainly.' }),
+    constraints: /** @type {any} */ ('Say it plainly.'),
   });
-  assert.equal(mine.prompts.rules, 'Say it plainly.');
-  assert.match(bodyProblem(mine) ?? '', /list of strings/);
+  assert.equal(mine.constraints, 'Say it plainly.');
+  assert.match(bodyProblem(mine) ?? '', /constraints/);
+});
+
+test('display null removes the override instead of inheriting it', () => {
+  const base = resolveBody('pet');
+  assert.equal(base.display?.anims, 'pet');
+  const bare = resolveBody('pet', { display: null });
+  assert.equal('display' in bare, false);
+  assert.equal(bodyProblem(bare), null);
+});
+
+test('a display needs a screen, and caption values are positive integers', () => {
+  const pet = row();
+  assert.equal(displayProblem(pet), null);
+  assert.match(displayProblem({ ...pet, channels: ['audio-in', 'audio-out'] }) ?? '', /screen/);
+  const noShow = crossProblem({ ...pet, actions: [], capabilities: ['hear', 'speak'] }) ?? '';
+  assert.match(noShow, /display needs the show capability/);
+  assert.doesNotMatch(noShow, /screen/, 'the screen is there; only the capability is missing');
+  assert.match(
+    displayProblem({ ...pet, display: { caption: { lines: 0, maxChars: 40 } } }) ?? '',
+    /lines/,
+  );
+  assert.match(
+    displayProblem({ ...pet, display: { anims: 'pet', caption: { lines: 2, maxChars: 0 } } }) ?? '',
+    /maxChars/,
+  );
+});
+
+test('the four checks compose into bodyProblem', () => {
+  const pet = row();
+  assert.equal(hardwareProblem(pet), null);
+  assert.equal(toolsProblem(pet), null);
+  assert.equal(displayProblem(pet), null);
+  assert.equal(crossProblem(pet), null);
+  assert.match(hardwareProblem({ ...pet, capabilities: /** @type {any} */ (['telepathy']) }) ?? '', /telepathy/);
+  assert.match(crossProblem({ ...pet, capabilities: ['hear', 'speak'] }) ?? '', /show/);
 });
 
 test('a capability nobody implements is refused, not ignored', () => {
@@ -217,9 +300,19 @@ test('a capability nobody implements is refused, not ignored', () => {
   );
 });
 
-test('the five templates say how a reply is carried and which one is hidden', () => {
-  const reply = Object.fromEntries(BODIES.map((b) => [b.id, b.reply]));
-  assert.deepEqual(reply, {
+test('the five templates declare their channels, display and default reply', () => {
+  const channels = Object.fromEntries(BODIES.map((b) => [b.id, b.channels]));
+  assert.deepEqual(channels, {
+    none: ['audio-in', 'audio-out'],
+    pet: ['audio-in', 'audio-out', 'screen'],
+    tarot: ['audio-in', 'audio-out', 'screen'],
+    'dry-run': ['audio-in', 'audio-out'],
+    toy: ['audio-in', 'audio-out'],
+  });
+  assert.deepEqual(BODIES.filter((b) => b.display).map((b) => b.id), ['pet', 'tarot']);
+  assert.equal(TEMPLATES.tarot.display?.anims, 'tarot');
+  const replies = Object.fromEntries(BODIES.map((b) => [b.id, defaultReply(b.id)]));
+  assert.deepEqual(replies, {
     none: 'tts',
     pet: 'clips',
     tarot: 'tts',
@@ -228,20 +321,9 @@ test('the five templates say how a reply is carried and which one is hidden', ()
   });
   // Task 8 depends on exactly one hidden template being the dry run.
   assert.deepEqual(BODIES.filter((b) => b.hidden).map((b) => b.id), ['dry-run']);
-  for (const b of BODIES) assert.equal('still' in b.prompts, false, b.id);
-});
-
-test('a board way needs firmware and a phone way must not have one', () => {
-  const base = { ...row(), ways: [], firmware: null, actions: [] };
-  assert.match(bodyProblem({ ...base, ways: [{ source: 'board', needs: [] }], firmware: null }) ?? '', /firmware/);
-  assert.match(bodyProblem({ ...base, ways: [{ source: 'phone', needs: [] }], firmware: 'body' }) ?? '', /firmware/);
-  assert.equal(bodyProblem({ ...base, ways: [{ source: 'phone', needs: [] }], firmware: null }), null);
-  // A body reachable both ways is flashed for one of them and not the other.
-  assert.equal(bodyProblem({
-    ...base,
-    ways: [{ source: 'board', needs: [] }, { source: 'phone', needs: [] }],
-    firmware: 'body.bin',
-  }), null);
+  for (const b of BODIES) {
+    assert.equal('reply' in b || 'prompts' in b || 'firmware' in b, false, b.id);
+  }
 });
 
 test('a body may be reached more than one way, and each way says what it needs', () => {
@@ -274,7 +356,7 @@ test('no body offers the phone while the ESP32 path is being settled', () => {
 });
 
 test('a way nobody can follow is refused', () => {
-  const base = { ...row(), ways: [], firmware: null, actions: [] };
+  const base = { ...row(), ways: [], actions: [] };
   assert.match(bodyProblem({ ...base, ways: [] }) ?? '', /way/);
   assert.match(bodyProblem({ ...base, ways: [{ source: 'telepathy', needs: [] }] }) ?? '', /telepathy/);
   assert.match(bodyProblem({ ...base, ways: [{ source: 'phone', needs: [{ part: 'unobtainium' }] }] }) ?? '', /unobtainium/);
@@ -342,9 +424,10 @@ test('a user copy resolves to its template until it carries actions', () => {
   assert.deepEqual(copy.label, { en: 'Pet on a screen', zh: '屏幕宠物' });
   assert.deepEqual(copy.actions.map((a) => a.name), ['pose', 'play_sound']);
 
-  // A renamed copy still follows the template's prompts.
+  // A renamed copy still follows the template's constraints.
   const named = resolveBody('mine', { template: 'pet', label: { en: 'Rex', zh: '雷克斯' } });
-  assert.deepEqual(named.prompts, TEMPLATES.pet.prompts);
+  assert.deepEqual(named.constraints, TEMPLATES.pet.constraints);
+  assert.deepEqual(named.display, TEMPLATES.pet.display);
   assert.deepEqual(named.label, { en: 'Rex', zh: '雷克斯' });
 
   // Carrying its own actions is what makes it a body of its own.

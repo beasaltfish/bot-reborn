@@ -4,7 +4,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { manifestProblem, bodyFrom } from '../core/plugin-manifest.js';
+import { manifestProblem, bodyFrom, normalizeManifest } from '../core/plugin-manifest.js';
 
 const led = () => ({
   id: 'led-module', label: { en: 'LED module', zh: 'LED 模块' },
@@ -12,6 +12,33 @@ const led = () => ({
   resources: [{ kind: 'gpio', name: 'led', gpio: 5, direction: 'output', safe: 0 }],
   commands: [{ name: 'led_on', args: { type: 'object', properties: {} }, timeoutMs: 500,
     run: [{ op: 'pin.write', args: { pin: 'led', level: 1 } }] }],
+});
+
+/** The action that switches the LED on, as an example a manifest carries. */
+const lightUp = () => ({
+  name: 'light_up', label: { en: 'Light up', zh: '点亮' }, say: 'Turn the LED on.',
+  args: { type: 'object', properties: {} }, run: [{ command: 'led_on' }],
+});
+
+/** A v2 manifest: the four sections, plus what a person reads. */
+const screen = () => ({
+  id: 'led-screen', label: { en: 'LED screen', zh: 'LED 屏幕' }, preset: 'none',
+  hardware: {
+    capabilities: ['hear', 'speak', 'show'],
+    ways: [{ source: 'board', needs: [{ part: 'board' }, { part: 'mic' }, { part: 'amp' }, { part: 'screen' }] }],
+    channels: ['audio-in', 'audio-out', 'screen'],
+    resources: structuredClone(led().resources),
+  },
+  tools: {
+    examples: [lightUp()],
+    commands: structuredClone(led().commands),
+    triggers: [{ on: 'button', action: 'light_up' }],
+  },
+  display: { anims: 'pet', caption: { lines: 2, maxChars: 40 } },
+  constraints: ['You cannot move.'],
+  parts: ['esp32', 'led-5mm', 'resistor'],
+  wiring: { links: [{ a: 'esp:GPIO5', b: 'led:A' }] },
+  note: { en: 'Bench.', zh: '台面。' },
 });
 
 test('an example that calls an undeclared command is refused', () => {
@@ -32,4 +59,101 @@ test('examples and wiring that fit are accepted', () => {
   const body = bodyFrom(m);
   assert.deepEqual(body.wiring, m.wiring);
   assert.deepEqual(body.note, m.note);
+});
+
+test('a v1 flat manifest is read as sections in memory', () => {
+  const m = { ...led(), examples: [lightUp()], wiring: { links: [{ a: 'esp:GPIO5', b: 'led:A' }] } };
+  const read = /** @type {any} */ (normalizeManifest(m));
+  assert.ok(read.manifest);
+  const normalized = read.manifest;
+
+  // The flat keys are folded into the sections, not duplicated beside them.
+  assert.deepEqual(normalized.hardware.resources, m.resources);
+  assert.deepEqual(normalized.hardware.capabilities, ['hear', 'speak']);
+  assert.deepEqual(normalized.tools.examples, m.examples);
+  assert.deepEqual(normalized.tools.commands, m.commands);
+  for (const flat of ['resources', 'commands', 'examples', 'capabilities', 'ways', 'channels']) {
+    assert.equal(Object.hasOwn(normalized, flat), false, flat);
+  }
+  // Reading the same data twice changes nothing.
+  assert.deepEqual(/** @type {any} */ (normalizeManifest(normalized)).manifest, normalized);
+
+  // A flat file still builds the body it always did; what it did not say is
+  // the voice-only shape.
+  assert.equal(manifestProblem(m), null);
+  const body = bodyFrom(m);
+  assert.deepEqual(body.actions, m.examples);
+  assert.deepEqual(body.resources, m.resources);
+  assert.deepEqual(body.commands, m.commands);
+  assert.deepEqual(body.wiring, m.wiring);
+  assert.deepEqual(body.capabilities, ['hear', 'speak']);
+  assert.deepEqual(body.channels, ['audio-in', 'audio-out']);
+  assert.deepEqual(body.ways.map((way) => way.source), ['board']);
+});
+
+test('a v1 manifest that names show but no channels is given the screen channel', () => {
+  // Until 2026-11-30 a flat manifest could say `capabilities` without
+  // `channels`. Filling in the voice-only pair made `crossProblem` refuse a
+  // body its author wrote correctly ("show needs the screen channel").
+  const m = {
+    ...led(),
+    capabilities: ['hear', 'speak', 'show'],
+    ways: [{ source: 'board', needs: [{ part: 'board' }, { part: 'mic' }, { part: 'amp' }, { part: 'screen' }] }],
+    examples: [lightUp()],
+  };
+  const normalized = /** @type {any} */ (normalizeManifest(m)).manifest;
+  assert.deepEqual(normalized.hardware.channels, ['audio-in', 'audio-out', 'screen']);
+  assert.equal(manifestProblem(m), null);
+  const body = bodyFrom(m);
+  assert.deepEqual(body.channels, ['audio-in', 'audio-out', 'screen']);
+});
+
+test('a v2 nested manifest round-trips through normalize and builds the same body', () => {
+  const m = screen();
+  assert.equal(manifestProblem(m), null);
+  assert.deepEqual(/** @type {any} */ (normalizeManifest(m)).manifest, m);
+
+  const body = bodyFrom(m);
+  assert.deepEqual(body.capabilities, m.hardware.capabilities);
+  assert.deepEqual(body.ways, m.hardware.ways);
+  assert.deepEqual(body.channels, m.hardware.channels);
+  assert.deepEqual(body.resources, m.hardware.resources);
+  assert.deepEqual(body.actions, m.tools.examples);
+  assert.deepEqual(body.commands, m.tools.commands);
+  assert.deepEqual(body.triggers, m.tools.triggers);
+  assert.deepEqual(body.display, m.display);
+  assert.deepEqual(body.constraints, m.constraints);
+  assert.deepEqual(body.wiring, m.wiring);
+  assert.deepEqual(body.note, m.note);
+});
+
+test('a section that is not an object is refused by its own name', () => {
+  assert.match(manifestProblem({ ...led(), hardware: 'pins' }) ?? '', /hardware must be an object/);
+  assert.match(manifestProblem({ ...led(), tools: ['led_on'] }) ?? '', /tools must be an object/);
+});
+
+test('a trigger that names a missing action is refused under the trigger field', () => {
+  const m = /** @type {any} */ (screen());
+  m.tools.triggers = [{ on: 'button', action: 'nope' }];
+  const problem = manifestProblem(m) ?? '';
+  assert.match(problem, /tools\.triggers/);
+  assert.match(problem, /nope/);
+  assert.doesNotMatch(problem, /examples:/);
+});
+
+test('a key this stage does not know is kept inside its section', () => {
+  const m = /** @type {any} */ (screen());
+  m.hardware.speed = 'fast';
+  m.tools.timeoutMs = 5;
+  const normalized = /** @type {any} */ (normalizeManifest(m)).manifest;
+  assert.equal(normalized.hardware.speed, 'fast');
+  assert.equal(normalized.tools.timeoutMs, 5);
+  // The body still reads only what it knows, and the manifest still loads.
+  assert.equal(manifestProblem(m), null);
+});
+
+test('an i2c resource is refused by name until stage 3 reads it', () => {
+  const m = /** @type {any} */ (screen());
+  m.hardware.resources = [{ kind: 'i2c', name: 'env', sda: 8, scl: 9, address: 118 }];
+  assert.match(manifestProblem(m) ?? '', /resource "env" is not a gpio pin/);
 });

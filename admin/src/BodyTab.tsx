@@ -14,15 +14,14 @@
 // so it is installed and its example actions adopted in one step rather than
 // retyped — see `core/body-switch.js` for the write that step makes.
 import { useEffect, useState } from 'react';
-import { TEMPLATES, bodyById, bodyProblem, labelOf, pluginBodies, registerPlugins, resolveBody } from '../../core/bodies.js';
+import { TEMPLATES, bodyById, bodyProblem, labelOf, pluginBodies, resolveBody } from '../../core/bodies.js';
 import { ActionsEditor } from './ActionsEditor';
 import { BodyDiagram } from './BodyDiagram';
 import { BodyManifestEditor } from './BodyManifestEditor';
 import { adoptModule } from '../../core/body-switch.js';
 import { lang, t, type Key } from './i18n';
+import { pluginBody, takeBodies, type BenchBody, type PluginBody } from './pluginBodies';
 import type { BodyAction, Detail, Patch } from './types';
-
-type Body = import('../../core/bodies.js').Body;
 
 const CAP: Record<string, Key> = {
   hear: 'capHear', speak: 'capSpeak', show: 'capShow', move: 'capMove',
@@ -39,60 +38,10 @@ const NEED: Record<string, Key> = {
   screen: 'needScreen', wand: 'needWand', phone: 'needPhone',
 };
 
-/** One plugin body as the brain lists it: enough to build the same body here,
- * so `resolveBody` and `bodyById` agree with the brain about a plugin id. The
- * card has no ways or artwork of its own: a plugin hears and speaks like a
- * bare board, and adds commands. */
-interface PluginBody {
-  id: string;
-  label: { en: string; zh: string };
-  commands: NonNullable<Body['commands']>;
-  resources: NonNullable<Body['resources']>;
-}
-
-/**
- * One entry, if it has what a body and a card need. The brain validates every
- * plugin at load, so this is only the page refusing to crash on a shape from an
- * older or newer brain — a refused entry is skipped, like a failed fetch.
- * @returns {PluginBody | null}
- */
-function asPlugin(value: unknown): PluginBody | null {
-  if (!value || typeof value !== 'object') return null;
-  const row = value as Record<string, unknown>;
-  if (typeof row.id !== 'string' || row.id === '') return null;
-  const label = row.label as { en?: unknown; zh?: unknown } | undefined;
-  if (!label || typeof label.en !== 'string' || typeof label.zh !== 'string') return null;
-  /** @param {unknown} entry */
-  const named = (entry: unknown) => Boolean(entry)
-    && typeof entry === 'object'
-    && typeof (entry as { name?: unknown }).name === 'string';
-  const { commands, resources } = row;
-  if (!Array.isArray(commands) || !commands.every(named)) return null;
-  if (!Array.isArray(resources) || !resources.every(named)) return null;
-  return {
-    id: row.id,
-    label: { en: label.en, zh: label.zh },
-    commands: commands as PluginBody['commands'],
-    resources: resources as PluginBody['resources'],
-  };
-}
-
-/**
- * The body the brain built from the manifest: voice-only plus the plugin's own
- * id, label, commands and pins. `template` names the plugin itself, so
- * `resolveBody` lands on this row rather than on a template's.
- * @param {PluginBody} p @returns {Body}
- */
-function pluginBody(p: PluginBody): Body {
-  return {
-    ...TEMPLATES.none,
-    id: p.id,
-    template: p.id,
-    label: { ...p.label },
-    commands: p.commands,
-    resources: p.resources,
-  };
-}
+/** The string entries of a list from the brain, and nothing else. */
+const strings = (value: unknown): string[] => (
+  Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === 'string') : []
+);
 
 /** One module as `/api/modules` lists it: enough for a card and the adopt step. */
 interface Module {
@@ -104,11 +53,6 @@ interface Module {
   examples: BodyAction[];
   commands: string[];
 }
-
-/** The string entries of a list from the brain, and nothing else. */
-const strings = (value: unknown): string[] => (
-  Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === 'string') : []
-);
 
 /** One module, if it has what a card needs; a bad row is skipped, not fatal. */
 function asModule(value: unknown): Module | null {
@@ -135,23 +79,6 @@ function asModule(value: unknown): Module | null {
   };
 }
 
-/**
- * Parse a `/api/bodies` answer and register it here, so `resolveBody` and
- * `bodyById` agree with the brain about a plugin id. Replacement, not a merge:
- * an empty answer must clear what a previous fetch registered, and the cards
- * and the actions box read the same registry.
- * @param {unknown} value @returns {PluginBody[] | null} null when not a list
- */
-function takeBodies(value: unknown): PluginBody[] | null {
-  if (!Array.isArray(value)) return null;
-  const entries = value.map(asPlugin).filter((p): p is PluginBody => p !== null);
-  /** @type {Record<string, Body>} */
-  const registry: Record<string, Body> = {};
-  for (const p of entries) registry[p.id] = pluginBody(p);
-  registerPlugins(registry);
-  return entries;
-}
-
 export function BodyTab({ detail, update }: { detail: Detail; update(p: Patch): void }) {
   const patch = detail.config.body;
   // A body of one's own keeps its own id (`my-dog`) and names the template it
@@ -164,7 +91,7 @@ export function BodyTab({ detail, update }: { detail: Detail; update(p: Patch): 
   const [notice, setNotice] = useState<{ text: string; cleared: boolean } | null>(null);
   // A dry run is a bench tool: it moves nothing and shows nothing, and next to
   // four real bodies it reads as a fifth one. `?bench` brings it back for the
-  // person editing prompts without hardware — and it is always shown when it is
+  // person trying a body without hardware — and it is always shown when it is
   // already the choice, or the card would vanish from under them.
   const bench = new URLSearchParams(window.location.search).has('bench');
   const bodies = Object.values(TEMPLATES);
@@ -307,10 +234,12 @@ export function BodyTab({ detail, update }: { detail: Detail; update(p: Patch): 
    * written one would be offered to the model and then refused by the hardware.
    */
   const adopt = (id: string, examples: BodyAction[]) => {
-    // Only the character's own actions are carried: what it merely inherited
+    // Only the character's own tools are carried: what it merely inherited
     // belongs to the template it is leaving. The panel says so in words, because
     // a dropped `draw_card` would otherwise leave no trace in this list.
-    const current = Array.isArray(patch.actions) ? patch.actions : [];
+    // `actions` is the old key for the same list.
+    const own = patch.tools ?? patch.actions;
+    const current = Array.isArray(own) ? own : [];
     const moduleBody = bodyById(id) ?? resolveBody(id, { template: id });
     /** `bodyProblem` for the module body carrying these actions; triggers are
      * judged against the actions that survived, as `resolveBody` reads them. */
@@ -374,13 +303,13 @@ export function BodyTab({ detail, update }: { detail: Detail; update(p: Patch): 
       update({ config: { body: follow(next) } });
       return;
     }
-    // A switch drops what the new body cannot carry: the actions it wrote and
-    // the triggers that may name them. It never drops a prompts override —
-    // those are the person's words, not the body's — so if the prompt is the
-    // reason the merge is refused, the switch is refused too rather than
-    // taking the actions with it and leaving the body just as broken.
-    const dropped = Array.isArray(patch.actions)
-      ? { ...follow(next), actions: null, triggers: null }
+    // A switch drops what the new body cannot carry: the tools it wrote and the
+    // triggers that may name them. Nothing else follows the character across —
+    // the persona and the reply are the Basic tab's, and the old `prompts` key
+    // is read by the brain on load rather than re-sent by this page.
+    const own = patch.tools ?? patch.actions;
+    const dropped = Array.isArray(own)
+      ? { ...follow(next), tools: null, triggers: null }
       : patch.triggers !== undefined
         ? { ...follow(next), triggers: null }
         : follow(next);
@@ -483,33 +412,41 @@ export function BodyTab({ detail, update }: { detail: Detail; update(p: Patch): 
               {b.ways.map((w) => (
                 <span key={w.source} className="way">
                   <span className="badge">{t(SOURCE[w.source])}</span>
-                  <span>{w.needs.length > 0 ? w.needs.map((n) => t(NEED[n.part])).join(' · ') : t('bodyNeedsNothing')}</span>
+                  <span>{(w.needs ?? []).length > 0 ? (w.needs ?? []).map((n) => t(NEED[n.part])).join(' · ') : t('bodyNeedsNothing')}</span>
                 </span>
               ))}
               <span className="caps">{b.capabilities.map((c) => t(CAP[c])).join(' · ')}</span>
             </label>
           );
         })}
-        {plugins.map((p) => (
-          <label key={p.id} className="body-card" data-selected={p.id === chosen}>
-            <input
-              type="radio" name="body" value={p.id}
-              checked={p.id === chosen} onChange={() => pick(p.id)}
-            />
-            <strong>{lang === 'zh' ? p.label.zh : p.label.en}</strong>
-            {/* A plugin is the bare board plus the commands its author wrote:
-                there is no art to draw and no other way to reach it, so the
-                card says it is simulator-only and what it can be asked for. */}
-            <span className="way">
-              <span className="badge">{t('sourcePlugin')}</span>
-              <span>{t('pluginOnBoard')}</span>
-            </span>
-            <span className="caps">
-              {t('capVoiceOnly')}
-              {p.commands.length > 0 && <> · {t('pluginCommands')}: {p.commands.map((c) => c.name).join(' · ')}</>}
-            </span>
-          </label>
-        ))}
+        {plugins.map((p) => {
+          // The manifest's hardware is the truth: a plugin that declares
+          // `show` has a screen, and one that declares none hears and speaks
+          // like the bare board it was built on.
+          const pb = pluginBody(p);
+          return (
+            <label key={p.id} className="body-card" data-selected={p.id === chosen}>
+              <input
+                type="radio" name="body" value={p.id}
+                checked={p.id === chosen} onChange={() => pick(p.id)}
+              />
+              <strong>{lang === 'zh' ? p.label.zh : p.label.en}</strong>
+              {/* The ways and abilities are the manifest's, not a promise of
+                  firmware: a plugin card also says it is simulator-only. */}
+              {pb.ways.map((w) => (
+                <span key={w.source} className="way">
+                  <span className="badge">{t('sourcePlugin')}</span>
+                  <span>{(w.needs ?? []).length > 0 ? (w.needs ?? []).map((n) => t(NEED[n.part])).join(' · ') : t('bodyNeedsNothing')}</span>
+                </span>
+              ))}
+              <span className="hint">{t('pluginOnBoard')}</span>
+              <span className="caps">
+                {pb.capabilities.map((c) => t(CAP[c])).join(' · ')}
+                {p.commands.length > 0 && <> · {t('pluginCommands')}: {p.commands.map((c) => c.name).join(' · ')}</>}
+              </span>
+            </label>
+          );
+        })}
         {/* Under the cards: the actions are this body's, and a body of one's
             own is told apart by carrying them. Remounted on a switch, so the
             box starts from the newly chosen body. */}
@@ -521,6 +458,7 @@ export function BodyTab({ detail, update }: { detail: Detail; update(p: Patch): 
           <BodyManifestEditor
             key={`manifest-${chosen}`}
             body={body}
+            manifest={(body as BenchBody).manifest ?? plugins.find((p) => p.id === body.id)?.manifest}
             resources={body.resources}
             commands={body.commands ?? []}
             actions={body.actions}

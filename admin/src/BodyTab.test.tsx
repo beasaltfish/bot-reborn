@@ -27,6 +27,54 @@ const fetchMock = (routes: Record<string, unknown>) => vi.stubGlobal('fetch', vi
   return { ok: true, json: async () => routes[path] };
 }));
 
+/** A bench body as `/api/bodies` sends it now: the flat fields the page reads,
+ * plus the manifest the file was. The save must keep every one of them. */
+const BUTTON = {
+  label: { en: 'Button and LED', zh: '按钮与 LED' },
+  parts: ['esp32', 'button-module', 'led-5mm'],
+  commands: [
+    { name: 'led_on', run: [{ op: 'pin.write', args: { pin: 'led', level: 1 } }], timeoutMs: 500 },
+    { name: 'led_off', run: [{ op: 'pin.write', args: { pin: 'led', level: 0 } }], timeoutMs: 500 },
+  ],
+  resources: [
+    { kind: 'gpio', name: 'button', gpio: 4, direction: 'input' },
+    { kind: 'gpio', name: 'led', gpio: 5, direction: 'output', safe: 0 },
+  ],
+  examples: [{ name: 'light_up', label: { en: 'Light up', zh: '点亮' }, say: 'On.', run: [{ command: 'led_on' }] }],
+  wiring: { links: [{ a: 'esp:GPIO5', b: 'led:A' }] },
+  note: { en: 'On the bench.', zh: '在台子上。' },
+  manifest: {
+    id: 'button-led',
+    adoptable: false,
+    ending: 'Press the button',
+    label: { en: 'Button and LED', zh: '按钮与 LED' },
+    parts: ['esp32', 'button-module', 'led-5mm'],
+    hardware: {
+      capabilities: ['hear', 'speak', 'show'],
+      ways: [{ source: 'board', needs: [{ part: 'board' }] }],
+      channels: ['audio-in', 'audio-out', 'screen'],
+      resources: [
+        { kind: 'gpio', name: 'button', gpio: 4, direction: 'input' },
+        { kind: 'gpio', name: 'led', gpio: 5, direction: 'output', safe: 0 },
+      ],
+    },
+    tools: {
+      commands: [
+        { name: 'led_on', run: [{ op: 'pin.write', args: { pin: 'led', level: 1 } }], timeoutMs: 500 },
+        { name: 'led_off', run: [{ op: 'pin.write', args: { pin: 'led', level: 0 } }], timeoutMs: 500 },
+      ],
+      examples: [{ name: 'light_up', label: { en: 'Light up', zh: '点亮' }, say: 'On.', run: [{ command: 'led_on' }] }],
+    },
+    behaviors: [{ on: { resource: 'button', level: 'low' }, run: [{ command: 'led_on' }] }],
+    display: { anims: 'button-led' },
+    constraints: ['The LED is on GPIO5.'],
+    wiring: { links: [{ a: 'esp:GPIO5', b: 'led:A' }] },
+    note: { en: 'On the bench.', zh: '在台子上。' },
+    vendor: { board: 'acme' },
+  },
+};
+const BUTTON_BODY = { id: 'button-led', ...BUTTON };
+
 /** One plugin as `/api/bodies` sends it: enough to build the body again. */
 const SERVO = {
   id: 'my-servo',
@@ -218,7 +266,7 @@ describe('BodyTab', () => {
   it('keeps actions the body switched to can still run', async () => {
     const update = vi.fn();
     const d = detail('none');
-    d.config.body.actions = structuredClone(TEMPLATES.none.actions) as BodyAction[];
+    d.config.body.tools = structuredClone(TEMPLATES.none.actions) as BodyAction[];
     renderTab(d, update);
     // `play_sound` needs only the voice, which the pet has too.
     await userEvent.click(screen.getByRole('radio', { name: /pet on a screen/i }));
@@ -229,30 +277,30 @@ describe('BodyTab', () => {
   it('clears a copied pose when switching to a voice-only body, and says so', async () => {
     const update = vi.fn();
     const d = detail('pet');
-    d.config.body.actions = structuredClone(TEMPLATES.pet.actions) as BodyAction[];
+    d.config.body.tools = structuredClone(TEMPLATES.pet.actions) as BodyAction[];
     renderTab(d, update);
     // The pose needs a screen the voice-only body does not have: saving the
     // merge would leave a body `bodyProblem` refuses.
     await userEvent.click(screen.getByRole('radio', { name: /voice only/i }));
     expect(update).toHaveBeenCalledWith({
-      config: { body: { id: 'none', template: 'none', actions: null, triggers: null } },
+      config: { body: { id: 'none', template: 'none', tools: null, triggers: null } },
     });
     expect(screen.getByRole('status')).toHaveTextContent(/cannot run the actions or triggers/i);
     expect(screen.getByRole('status')).toHaveTextContent(/needs show/);
   });
 
-  it('does not write a switch whose retained prompts are still broken', async () => {
+  it('writes a switch as tools: null and carries no legacy prompts key', async () => {
     const update = vi.fn();
     const d = detail('pet');
-    d.config.body.actions = structuredClone(TEMPLATES.pet.actions) as BodyAction[];
-    // The prompt override is the person's words: a switch never drops it, so
-    // clearing the actions would leave the body just as broken — and take the
-    // unsaved-by-hand actions with it.
-    d.config.body.prompts = { rules: 'one paragraph' as unknown as string[] };
+    d.config.body.tools = structuredClone(TEMPLATES.pet.actions) as BodyAction[];
+    // A character file written before the split: `prompts` is read by the brain
+    // on load and is not the page's to keep. Switching must not re-send it.
+    d.config.body.prompts = { rules: ['a fact'] };
     renderTab(d, update);
     await userEvent.click(screen.getByRole('radio', { name: /voice only/i }));
-    expect(update).not.toHaveBeenCalled();
-    expect(screen.getByRole('status')).toHaveTextContent(/prompts\.rules is not a list of strings/i);
+    const patch = update.mock.calls[0][0] as Patch;
+    expect(patch.config?.body).toEqual({ id: 'none', template: 'none', tools: null, triggers: null });
+    expect(patch.config?.body).not.toHaveProperty('prompts');
   });
 
   it('draws the chosen body with the frames the brain has, and says it is not a simulation', async () => {
@@ -271,8 +319,84 @@ describe('BodyTab', () => {
     expect(screen.getAllByRole('radio')).toHaveLength(5);
     const radio = screen.getByRole('radio', { name: /servo/i });
     const card = within(radio.closest('label') as HTMLElement);
-    expect(card.getByText(/voice only/i)).toBeVisible();
+    // A manifest that names no hardware is the voice-only shape, shown as the
+    // abilities it gives rather than as a category.
+    expect(card.getByText(/hears you · speaks/i)).toBeVisible();
     expect(card.getByText(/point/)).toBeVisible();
+  });
+
+  it('shows the abilities a plugin manifest declares, not voice-only', async () => {
+    const screenPlugin = {
+      id: 'screen-plugin',
+      label: { en: 'Screen plugin', zh: '屏幕插件' },
+      commands: [],
+      resources: [],
+      manifest: {
+        id: 'screen-plugin',
+        hardware: {
+          capabilities: ['hear', 'speak', 'show'],
+          ways: [{ source: 'board', needs: [{ part: 'board' }, { part: 'screen' }] }],
+          channels: ['audio-in', 'audio-out', 'screen'],
+        },
+      },
+    };
+    fetchMock({ '/api/bodies': [screenPlugin] });
+    renderTab(detail());
+    const radio = await screen.findByRole('radio', { name: /screen plugin/i });
+    const card = within(radio.closest('label') as HTMLElement);
+    expect(card.getByText(/hears you · speaks · shows/)).toBeVisible();
+    expect(card.queryByText(/voice only/i)).toBeNull();
+    expect(card.getByText(/ESP32-S3 board · SPI colour screen/)).toBeVisible();
+  });
+
+  it('derives the channels of a plugin that declares show without them', async () => {
+    // The loader strips default channels the file never wrote, so `/api/bodies`
+    // can send `show` with no `screen` channel. The page must derive the same
+    // channels the server normalizer would, or `bodyProblem` refuses a body the
+    // brain accepted and the card cannot be picked.
+    const row = {
+      id: 'show-plugin',
+      label: { en: 'Show plugin', zh: '显示插件' },
+      commands: [],
+      resources: [],
+      manifest: {
+        id: 'show-plugin',
+        hardware: {
+          capabilities: ['hear', 'speak', 'show'],
+          ways: [{ source: 'board', needs: [{ part: 'board' }, { part: 'screen' }] }],
+        },
+      },
+    };
+    fetchMock({ '/api/bodies': [row] });
+    const update = vi.fn();
+    renderTab(detail('none'), update);
+    await userEvent.click(await screen.findByRole('radio', { name: /show plugin/i }));
+    expect(update).toHaveBeenCalledWith({ config: { body: { id: 'show-plugin', template: 'show-plugin' } } });
+    expect(screen.queryByRole('status')).toBeNull();
+  });
+
+  it('renders a plugin way that names no needs', async () => {
+    // `needs` is optional in a manifest way; a row without it must draw an
+    // empty shopping list, not throw.
+    const row = {
+      id: 'bare-way',
+      label: { en: 'Bare way', zh: '无需求' },
+      commands: [],
+      resources: [],
+      manifest: {
+        id: 'bare-way',
+        hardware: {
+          capabilities: ['hear', 'speak'],
+          ways: [{ source: 'board' }],
+          channels: ['audio-in', 'audio-out'],
+        },
+      },
+    };
+    fetchMock({ '/api/bodies': [row] });
+    renderTab(detail());
+    const radio = await screen.findByRole('radio', { name: /bare way/i });
+    const card = within(radio.closest('label') as HTMLElement);
+    expect(card.getByText('nothing')).toBeVisible();
   });
 
   it('picking a plugin body writes its id and the template it follows', async () => {
@@ -292,6 +416,50 @@ describe('BodyTab', () => {
     expect(screen.getByRole('radio', { name: /^voice only/i })).not.toBeChecked();
   });
 
+  it('hands a plugin body\'s parts, wiring and note to the manifest editor', async () => {
+    const body = {
+      ...SERVO,
+      parts: ['esp32', 'servo'],
+      examples: [{ name: 'point_at', label: { en: 'Point', zh: '指' }, say: 'Point.', run: [{ command: 'point' }] }],
+      wiring: { links: [{ a: 'esp:GPIO5', b: 'servo:SIG' }] },
+      note: { en: 'A servo on the bench.', zh: '台子上的舵机。' },
+    };
+    fetchMock({ '/api/bodies': [body] });
+    renderTab(servoDetail());
+    await screen.findByRole('radio', { name: /servo/i });
+    await userEvent.click(screen.getByText(/Pins and examples of my-servo/));
+    await userEvent.type(screen.getByLabelText(/Save as/), 'bench-servo');
+    await userEvent.click(screen.getByRole('button', { name: 'Save as a new body' }));
+    const call = (globalThis.fetch as any).mock.calls.find((entry: any[]) => String(entry[0]) === '/api/bodies/save');
+    const sent = JSON.parse(call[1].body);
+    // The save is the v2 manifest: the plugin's own tools, and the bench half
+    // the page must not drop.
+    expect(sent.tools.examples.map((action: any) => action.name)).toEqual(['point_at']);
+    expect(sent.hardware.resources[0].name).toBe('sig');
+    expect(sent.parts).toEqual(['esp32', 'servo']);
+    expect(sent.wiring.links[0].b).toBe('servo:SIG');
+    expect(sent.note).toEqual({ en: 'A servo on the bench.', zh: '台子上的舵机。' });
+  });
+
+  it('saves a plugin body with every field the page received', async () => {
+    fetchMock({ '/api/bodies': [BUTTON_BODY] });
+    const d = detail();
+    d.config.body = { id: 'button-led', template: 'button-led' };
+    renderTab(d);
+    await screen.findByRole('radio', { name: /button and led/i });
+    await userEvent.click(screen.getByText(/Pins and examples of button-led/));
+    await userEvent.type(screen.getByLabelText(/Save as/), 'bench-button');
+    await userEvent.click(screen.getByRole('button', { name: 'Save as a new body' }));
+    const call = (globalThis.fetch as any).mock.calls.find((entry: any[]) => String(entry[0]) === '/api/bodies/save');
+    const sent = JSON.parse(call[1].body);
+    // Everything but the chosen name is the manifest the brain sent: the
+    // behaviors, ending, adoptable marker, display and constraints a resolved
+    // body alone cannot tell the page about.
+    expect(sent).toEqual({ ...BUTTON.manifest, id: 'bench-button' });
+    expect(sent).not.toHaveProperty('template');
+    expect(sent).not.toHaveProperty('fixedTools');
+  });
+
   it('accepts an action that calls a plugin command, and refuses one that does not', async () => {
     fetchMock({ '/api/bodies': [SERVO] });
     const update = vi.fn();
@@ -304,7 +472,7 @@ describe('BodyTab', () => {
 
     fireEvent.change(box, { target: { value: JSON.stringify(action('point'), null, 2) } });
     expect(screen.queryByRole('alert')).toBeNull();
-    expect(update).toHaveBeenCalledWith({ config: { body: { actions: action('point') } } });
+    expect(update).toHaveBeenCalledWith({ config: { body: { tools: action('point') } } });
 
     fireEvent.change(box, { target: { value: JSON.stringify(action('nope'), null, 2) } });
     expect(screen.getByRole('alert')).toHaveTextContent(/unknown command "nope"/);
@@ -380,7 +548,7 @@ describe('BodyTab', () => {
     const patch = update.mock.calls[0][0] as Patch;
     expect(patch.config?.body).toEqual(expect.objectContaining({ template: 'led-module' }));
     // The confirmed examples are the point of the step, not just the template.
-    expect(patch.config?.body?.actions?.map((action) => action.name)).toEqual(['light_up', 'light_down']);
+    expect(patch.config?.body?.tools?.map((action) => action.name)).toEqual(['light_up', 'light_down']);
     const installed = calls.indexOf('POST /api/modules/led-module/install');
     const refresh = calls.indexOf('GET /api/bodies', installed + 1);
     expect(installed).toBeGreaterThan(-1);
@@ -390,7 +558,7 @@ describe('BodyTab', () => {
   it('adopting keeps the actions the module can run and says what it left behind', async () => {
     moduleFetch();
     const d = detail('toy');
-    d.config.body.actions = structuredClone(TEMPLATES.toy.actions) as BodyAction[];
+    d.config.body.tools = structuredClone(TEMPLATES.toy.actions) as BodyAction[];
     // Stored triggers are raw: the one naming a dropped action must not reach
     // the next read of the actions editor.
     d.config.body.triggers = [
@@ -404,7 +572,7 @@ describe('BodyTab', () => {
     const patch = update.mock.calls[0][0] as Patch;
     // The toy drives; a voice-only module body does not. A sound needs only the
     // voice, so it is carried over with the module's own examples.
-    expect(patch.config?.body?.actions?.map((action) => action.name))
+    expect(patch.config?.body?.tools?.map((action) => action.name))
       .toEqual(['play_sound', 'light_up', 'light_down']);
     expect(patch.config?.body?.triggers).toEqual([{ on: 'button', action: 'play_sound' }]);
     const status = screen.getByRole('status');
@@ -450,7 +618,7 @@ describe('BodyTab', () => {
     expect(calls.some((call) => call.startsWith('POST'))).toBe(false);
     const patch = update.mock.calls[0][0] as Patch;
     expect(patch.config?.body?.template).toBe('led-module');
-    expect(patch.config?.body?.actions?.map((action) => action.name)).toEqual(['light_up', 'light_down']);
+    expect(patch.config?.body?.tools?.map((action) => action.name)).toEqual(['light_up', 'light_down']);
   });
 
   it('still offers the examples after a cancel and a reload', async () => {
@@ -467,7 +635,7 @@ describe('BodyTab', () => {
     await userEvent.click(await screen.findByRole('button', { name: /add its examples/i }));
     await userEvent.click(screen.getByRole('button', { name: /add 2 example actions/i }));
     const patch = update.mock.calls[0][0] as Patch;
-    expect(patch.config?.body?.actions?.map((action) => action.name))
+    expect(patch.config?.body?.tools?.map((action) => action.name))
       .toEqual(['light_up', 'light_down']);
   });
 
@@ -478,7 +646,7 @@ describe('BodyTab', () => {
     await userEvent.click(await screen.findByRole('button', { name: /add to this character/i }));
     await userEvent.click(screen.getByRole('button', { name: /^cancel$/i }));
     expect(update).toHaveBeenCalledWith({
-      config: { body: { id: 'led-module', template: 'led-module', actions: [] } },
+      config: { body: { id: 'led-module', template: 'led-module', tools: [] } },
     });
   });
 

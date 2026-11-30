@@ -75,11 +75,11 @@ describe('ActionsEditor', () => {
     const { rerender } = render(<ActionsEditor detail={d} update={update} />);
     await open();
     await userEvent.click(screen.getByRole('button', { name: t('actionsCopy') }));
-    expect(update).toHaveBeenCalledWith({ config: { body: { actions: TEMPLATES.tarot.actions } } });
+    expect(update).toHaveBeenCalledWith({ config: { body: { tools: TEMPLATES.tarot.actions } } });
 
     // What `Editor` does with the patch: the page now carries its own actions.
     rerender(<ActionsEditor
-      detail={{ ...d, config: { ...d.config, body: { id: 'tarot', actions: TEMPLATES.tarot.actions as BodyAction[] } } }}
+      detail={{ ...d, config: { ...d.config, body: { id: 'tarot', tools: TEMPLATES.tarot.actions as BodyAction[] } } }}
       update={update}
     />);
     expect(screen.getByText(new RegExp(t('presetCustom')))).toBeInTheDocument();
@@ -98,7 +98,7 @@ describe('ActionsEditor', () => {
     await userEvent.click(screen.getByRole('button', { name: t('actionsClearTriggers') }));
     // `[]`, not an absent key: absent would inherit the template's shake again.
     expect(update).toHaveBeenCalledWith({
-      config: { body: { triggers: [], actions: TEMPLATES.pet.actions } },
+      config: { body: { triggers: [], tools: TEMPLATES.pet.actions } },
     });
     expect(screen.queryByRole('alert')).toBeNull();
   });
@@ -131,7 +131,7 @@ describe('ActionsEditor', () => {
     const d = detail('pet');
     d.config.body = {
       id: 'pet',
-      actions: [...TEMPLATES.pet.actions, waveAction()],
+      tools: [...TEMPLATES.pet.actions, waveAction()],
       triggers: [{ on: 'button', action: 'wave' }],
     };
     render(<ActionsEditor detail={d} update={update} />);
@@ -146,7 +146,7 @@ describe('ActionsEditor', () => {
     const d = detail('pet');
     d.config.body = {
       id: 'pet',
-      actions: [...TEMPLATES.pet.actions, waveAction()],
+      tools: [...TEMPLATES.pet.actions, waveAction()],
       triggers: [{ on: 'button', action: 'wave' }],
     };
     render(<ActionsEditor detail={d} update={update} />);
@@ -157,8 +157,21 @@ describe('ActionsEditor', () => {
     await userEvent.click(screen.getByRole('button', { name: t('actionsClearTriggers') }));
     // `null`, not the template's actions: the box looked restored, so the
     // body must inherit again rather than become a copy of what it followed.
-    expect(update).toHaveBeenCalledWith({ config: { body: { triggers: [], actions: null } } });
+    expect(update).toHaveBeenCalledWith({ config: { body: { triggers: [], tools: null } } });
     expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('reads a legacy actions key as the body\'s own tools', async () => {
+    const update = vi.fn();
+    const d = detail('tarot');
+    // An old character file still says `actions`; it is the same list, and the
+    // next write is the new key.
+    d.config.body = { id: 'tarot', actions: TEMPLATES.pet.actions as BodyAction[] };
+    render(<ActionsEditor detail={d} update={update} />);
+    await open();
+    expect(screen.getByText(new RegExp(t('presetCustom')))).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: t('actionsUse') }));
+    expect(update).toHaveBeenCalledWith({ config: { body: { tools: null } } });
   });
 
   it('offers "clear triggers" for a trigger the resolved body dropped', async () => {
@@ -182,7 +195,7 @@ describe('ActionsEditor', () => {
 
   it('using the template removes the override again', async () => {
     const update = vi.fn();
-    const own = { id: 'tarot' as const, actions: TEMPLATES.pet.actions as BodyAction[] };
+    const own = { id: 'tarot' as const, tools: TEMPLATES.pet.actions as BodyAction[] };
     const d = detail('tarot');
     const { rerender } = render(<ActionsEditor
       detail={{ ...d, config: { ...d.config, body: own } }} update={update}
@@ -191,7 +204,7 @@ describe('ActionsEditor', () => {
     await userEvent.click(screen.getByRole('button', { name: t('actionsUse') }));
     // `null`, not an absent key: the server merges, so an absent property
     // would leave the copy on disk.
-    expect(update).toHaveBeenCalledWith({ config: { body: { actions: null } } });
+    expect(update).toHaveBeenCalledWith({ config: { body: { tools: null } } });
 
     rerender(<ActionsEditor detail={d} update={update} />);
     expect(screen.queryByText(new RegExp(t('presetCustom')))).toBeNull();

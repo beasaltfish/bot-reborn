@@ -13,7 +13,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 
 import { dirname, join } from 'node:path';
 import { registerPlugins } from '../core/bodies.js';
 import { TEMPLATES, bodyProblem } from '../core/bodies.js';
-import { bodyFrom, manifestProblem } from '../core/plugin-manifest.js';
+import { bodyFrom, manifestProblem, normalizeManifest } from '../core/plugin-manifest.js';
 
 // The manifest rules live in `core/plugin-manifest.js` because a module is a
 // plugin too. Re-exported here so the loader stays the one import a caller
@@ -22,6 +22,7 @@ export {
   bodyFrom,
   commandsProblem,
   manifestProblem,
+  normalizeManifest,
   resourcesProblem,
 } from '../core/plugin-manifest.js';
 
@@ -29,24 +30,68 @@ export {
 const BODY_FILE = 'body.json';
 
 /**
- * Parse and validate one manifest. The returned body is also put through
+ * Parse and validate one manifest. The file may be the v1 flat shape or the v2
+ * sections; it is normalized once, in memory, before anything is judged, and
+ * the disk is never rewritten on a read — an installed module keeps working
+ * without a migration pass. The returned body is also put through
  * `bodyProblem`, so a plugin cannot be the one place a body slips past the
- * rules the templates keep.
+ * rules the templates keep. The manifest travels back with it, in the v2
+ * sections and naming only what the file declared: the admin page edits the
+ * whole file, and a field it never received cannot be saved.
  * @param {string} raw
- * @returns {{ body: import('../core/bodies.js').Body } | { problem: string }}
+ * @returns {{ body: import('../core/bodies.js').Body, manifest: Record<string, any> } | { problem: string }}
  */
 function readPlugin(raw) {
-  let manifest;
+  let parsed;
   try {
-    manifest = JSON.parse(raw);
+    parsed = JSON.parse(raw);
   } catch {
     return { problem: `${BODY_FILE} is not JSON` };
   }
+  const read = normalizeManifest(parsed);
+  if ('problem' in read) return { problem: read.problem };
+  const manifest = read.manifest;
   const problem = manifestProblem(manifest);
   if (problem) return { problem };
   const body = bodyFrom(manifest);
   const refused = bodyProblem(body);
-  return refused ? { problem: refused } : { body };
+  if (refused) return { problem: refused };
+  // `normalizeManifest` fills the voice-only hardware when the file said
+  // nothing. Those defaults are the brain's, not the author's: the admin page
+  // saves the file back, so the copy it receives names only what the file
+  // declared. (A save still normalizes on the way in, as it always did.)
+  const hardware = parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+    ? (/** @type {Record<string, any>} */ (parsed).hardware ?? parsed)
+    : {};
+  for (const key of /** @type {const} */ (['capabilities', 'ways', 'channels'])) {
+    if (hardware[key] === undefined) delete manifest.hardware[key];
+  }
+  return { body, manifest };
+}
+
+/**
+ * The manifest each loaded plugin came from, by body id: sectioned for the
+ * page, but only fields the file declared. Kept beside the resolved bodies
+ * because the admin page saves a plugin back and must not lose what a `Body`
+ * does not carry as written (behaviors, ending, adoptable, display,
+ * constraints). Rebuilt on every `loadPlugins`, so a removed plugin leaves
+ * nothing behind.
+ * @type {Map<string, Record<string, any>>}
+ */
+const MANIFESTS = new Map();
+
+/**
+ * The manifests the loader last read. A copy: a caller cannot edit the file
+ * this brain will write on the next save.
+ * @returns {Record<string, Record<string, any>>}
+ */
+export function pluginManifests() {
+  // A real copy, not just a new map: the values are the file the brain may
+  // write on the next save, so sharing a nested `hardware` or `tools` object
+  // would let a caller edit it without writing anything.
+  return Object.fromEntries(
+    [...MANIFESTS].map(([id, manifest]) => [id, structuredClone(manifest)]),
+  );
 }
 
 /**
@@ -64,6 +109,9 @@ export function loadPlugins(dir) {
   const bodies = {};
   /** @type {string[]} */
   const problems = [];
+  // This read is the whole plugin set: a body that is no longer on disk must
+  // not keep a manifest that the next save could write back to life.
+  MANIFESTS.clear();
 
   /** @type {import('node:fs').Dirent[]} */
   let entries;
@@ -108,6 +156,7 @@ export function loadPlugins(dir) {
       continue;
     }
     bodies[read.body.id] = read.body;
+    MANIFESTS.set(read.body.id, read.manifest);
   }
 
   return { bodies, problems };
@@ -121,13 +170,20 @@ export function loadPlugins(dir) {
  * the sentence the page shows.
  *
  * The write is one file, `bodies/<id>/body.json`, and it goes through the same
- * `manifestProblem` as the loader: a saved body cannot be one that will not load.
+ * `normalizeManifest` and `manifestProblem` as the loader: a saved body cannot
+ * be one that will not load. What is written is the normalized v2 file — the
+ * sections a person can read, not the flat keys a v1 file happens to carry.
  * @param {any} manifest
  * @param {{ bodiesDir: string, modulesDir?: string }} options
  * @returns {{ id: string } | { error: string }}
  */
 export function saveBody(manifest, { bodiesDir, modulesDir = join(bodiesDir, '..', 'modules') }) {
-  const id = manifest?.id;
+  // Normalize before anything is judged: the id, the examples and the bytes on
+  // disk are all the one shape, whatever the caller posted.
+  const read = normalizeManifest(manifest);
+  if ('problem' in read) return { error: read.problem };
+  const body = read.manifest;
+  const id = body.id;
   if (Object.hasOwn(TEMPLATES, id)) {
     return { error: `${String(id)} is a built-in body; save under a new id` };
   }
@@ -138,9 +194,9 @@ export function saveBody(manifest, { bodiesDir, modulesDir = join(bodiesDir, '..
     && existsSync(join(modulesDir, id, 'module.json'))) {
     return { error: `${id} ships in the repository; save under a new id` };
   }
-  const problem = manifestProblem(manifest);
+  const problem = manifestProblem(body);
   if (problem) return { error: problem };
-  const examples = Array.isArray(manifest.examples) ? manifest.examples : [];
+  const examples = Array.isArray(body.tools.examples) ? body.tools.examples : [];
   if (examples.length === 0) {
     return { error: 'a body needs at least one example action, or the model has no tool for it' };
   }
@@ -152,7 +208,7 @@ export function saveBody(manifest, { bodiesDir, modulesDir = join(bodiesDir, '..
   }
   try {
     mkdirSync(dir, { recursive: true });
-    writeFileSync(join(dir, 'body.json'), `${JSON.stringify(manifest, null, 2)}\n`);
+    writeFileSync(join(dir, 'body.json'), `${JSON.stringify(body, null, 2)}\n`);
   } catch {
     // A full disk or a path that is a file is the person's problem to fix, not
     // the brain's to die of: the caller turns this into a sentence.

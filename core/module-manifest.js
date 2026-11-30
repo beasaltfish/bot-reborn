@@ -27,6 +27,10 @@ export const MODULE_ID = new RegExp(
   `^(?!(?:${Object.keys(TEMPLATES).map(escapeRegExp).join('|')})$)[a-z][a-z0-9_-]*$`,
 );
 
+// A module file may also be the v2 sectioned shape: `hardware` and `tools` are
+// read by the loader and by the admin, while the catalogue keeps the file as
+// written, so the flat keys and the sections both have to be readable.
+
 /**
  * @typedef {{ en: string, zh: string }} Text
  * @typedef {{ id: string, part: string, at?: { x: number, z: number }, rot?: number, seated?: boolean }} WiredPart
@@ -41,6 +45,17 @@ export const MODULE_ID = new RegExp(
  *   examples?: import('./bodies.js').Action[],
  *   wiring?: Wiring,
  *   note?: Text,
+ *   hardware?: {
+ *     capabilities?: string[],
+ *     ways?: any[],
+ *     channels?: string[],
+ *     resources?: import('./io-program.js').Resource[],
+ *   },
+ *   tools?: {
+ *     examples?: import('./bodies.js').Action[],
+ *     commands?: import('./io-program.js').Command[],
+ *     triggers?: { on: string, action: string }[],
+ *   },
  * }} ModuleManifest
  */
 

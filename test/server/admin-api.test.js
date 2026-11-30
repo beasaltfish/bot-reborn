@@ -1,12 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { request, createServer } from 'node:http';
 import WebSocket from 'ws';
 import { createBrainServer } from '../../server/brain-server.js';
 import { createAdminApi, setupIdFor } from '../../server/admin-api.js';
+import { loadPlugins } from '../../server/plugin-bodies.js';
 import { createDistPages, FIXTURES_DIR } from '../../server/dist-pages.js';
 import { renderEarcons } from '../../server/audio/render.js';
 import { connectFakeBody } from '../../server/fake-body.js';
@@ -76,6 +77,11 @@ test('the list has names, readiness and presence — never keys or tokens', asyn
 test('the plugin bodies the server loaded are offered to the admin', async (t) => {
   // The registry is process-wide and filled at startup; a test fills it the
   // same way the loader would, then the API reads it.
+  const example = {
+    name: 'point_it', label: { en: 'Point it', zh: '指向' }, say: 'Point the servo.',
+    run: [{ command: 'point' }],
+  };
+  const note = { en: 'Bench.', zh: '台面。' };
   registerPlugins({
     'my-servo': {
       ...structuredClone(TEMPLATES.none),
@@ -84,6 +90,8 @@ test('the plugin bodies the server loaded are offered to the admin', async (t) =
       parts: ['esp32', 'sg90'],
       commands: [{ name: 'point', run: [{ op: 'pin.write', args: { pin: 'sig', value: 1 } }], timeoutMs: 100 }],
       resources: [{ kind: 'gpio', name: 'sig', gpio: 5, direction: 'output', safe: 0 }],
+      actions: [example],
+      note,
     },
   });
   t.after(() => registerPlugins({}));
@@ -97,7 +105,47 @@ test('the plugin bodies the server loaded are offered to the admin', async (t) =
     parts: ['esp32', 'sg90'],
     commands: [{ name: 'point', run: [{ op: 'pin.write', args: { pin: 'sig', value: 1 } }], timeoutMs: 100 }],
     resources: [{ kind: 'gpio', name: 'sig', gpio: 5, direction: 'output', safe: 0 }],
+    // The manifest's tools and the bench's sentence travel too: the page reads
+    // the examples an adoption would write and the note a card shows.
+    examples: [example],
+    note,
   }]);
+});
+
+test('a plugin body is offered with the manifest it was loaded from', async (t) => {
+  // A bench body is not just its resolved body: adoptable, ending, behaviors
+  // and display only exist in the file. The page saves a plugin back, so the
+  // file has to travel with the row.
+  const file = JSON.parse(readFileSync(
+    new URL('../../sim/bodies/button-led/body.json', import.meta.url), 'utf8',
+  ));
+  file.vendor = { board: 'acme' };
+  const dir = mkdtempSync(join(tmpdir(), 'plugin-manifest-'));
+  mkdirSync(join(dir, 'button-led'));
+  writeFileSync(join(dir, 'button-led', 'body.json'), JSON.stringify(file));
+  const { bodies, problems } = loadPlugins(dir);
+  assert.deepEqual(problems, []);
+  registerPlugins(bodies);
+  t.after(() => { registerPlugins({}); rmSync(dir, { recursive: true, force: true }); });
+  const r = await rig();
+  t.after(() => r.server.close());
+
+  const row = (await r.call('/api/bodies')).body[0];
+  assert.equal(row.id, 'button-led');
+  // The fields the page already read are still there.
+  assert.deepEqual(row.parts, file.parts);
+  assert.deepEqual(row.wiring, file.wiring);
+  // And the manifest the save merges into keeps what the resolved body drops.
+  assert.equal(row.manifest.adoptable, false);
+  assert.equal(row.manifest.ending, 'Press the button');
+  assert.equal(row.manifest.behaviors.length, 2);
+  assert.equal(row.manifest.behaviors[0].run[0].command, 'led_on');
+  assert.deepEqual(row.manifest.vendor, { board: 'acme' });
+  // The file named no abilities, so the page is not handed the voice-only
+  // defaults as if the author had written them.
+  assert.equal('capabilities' in row.manifest.hardware, false);
+  assert.equal('template' in row.manifest, false);
+  assert.equal('fixedTools' in row.manifest, false);
 });
 
 test('with no plugin installed, the admin is offered none', async (t) => {
@@ -625,11 +673,11 @@ test('a body is adopted into a character over HTTP, and says what it dropped', a
   assert.equal(adopted.status, 200);
   assert.equal(adopted.body.body.template, 'led-module');
   assert.deepEqual(adopted.body.dropped, ['draw_card']);
-  assert.deepEqual(adopted.body.body.actions.map((/** @type {any} */ a) => a.name), ['light_up', 'light_down']);
+  assert.deepEqual(adopted.body.body.tools.map((/** @type {any} */ a) => a.name), ['light_up', 'light_down']);
 
   const after = JSON.parse(readFileSync(tarot.path, 'utf8'));
   assert.equal(after.config.body.template, 'led-module');
-  assert.equal(after.config.body.actions.length, 2);
+  assert.equal(after.config.body.tools.length, 2);
 });
 
 test('a built-in body is adopted, and the template keeps its own actions', async (t) => {
@@ -642,13 +690,13 @@ test('a built-in body is adopted, and the template keeps its own actions', async
     method: 'POST', headers: W, body: JSON.stringify({ characterId: 'pet' }),
   });
   assert.equal(adopted.status, 200);
-  // No actions of its own: null inherits the pet's pose and sound.
-  assert.deepEqual(adopted.body.body, { id: 'pet', template: 'pet', actions: null });
+  // No tools of its own: null inherits the pet's pose and sound.
+  assert.deepEqual(adopted.body.body, { id: 'pet', template: 'pet', tools: null });
   assert.deepEqual(adopted.body.dropped, []);
 
   const after = JSON.parse(readFileSync(pet.path, 'utf8'));
   assert.equal(after.config.body.template, 'pet');
-  assert.equal(after.config.body.actions, null);
+  assert.equal(after.config.body.tools, null);
 
   const row = (await r.call('/api/characters')).body.find((/** @type {any} */ c) => c.id === 'pet');
   assert.equal(row.bodyId, 'pet');
@@ -669,11 +717,11 @@ test('adopting a built-in body keeps the actions it can run and names the rest',
   assert.equal(adopted.status, 200);
   // A pet shows but does not drive: the pose survives, the move is named.
   assert.deepEqual(adopted.body.dropped, ['move']);
-  assert.deepEqual(adopted.body.body.actions.map((/** @type {any} */ a) => a.name), ['pose']);
+  assert.deepEqual(adopted.body.body.tools.map((/** @type {any} */ a) => a.name), ['pose']);
 
   const after = JSON.parse(readFileSync(reader.path, 'utf8'));
   assert.equal(after.config.body.template, 'pet');
-  assert.deepEqual(after.config.body.actions.map((/** @type {any} */ a) => a.name), ['pose']);
+  assert.deepEqual(after.config.body.tools.map((/** @type {any} */ a) => a.name), ['pose']);
 
   const row = (await r.call('/api/characters')).body.find((/** @type {any} */ c) => c.id === 'reader');
   assert.deepEqual(row.actionNames, ['pose']);

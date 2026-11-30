@@ -1603,35 +1603,94 @@ test('the four prompts are what they were, word for word', () => {
   assert.equal(buildSystemPrompt({ replyLang: null, body: resolveBody('pet') }), GOLDEN.pet);
 });
 
-test('the prompt is the body\'s words, not a branch on its id', () => {
-  // A body with no wheels says so in its own voice; edit that voice and the
-  // prompt follows, because there is no longer a rule that knows the id.
+test('a pet switched to tts gains the spoken rule and the language tool', () => {
+  const prompt = buildSystemPrompt({ replyLang: 'zh', reply: 'tts', body: resolveBody('pet') });
+  assert.match(prompt, /read aloud/);
+  assert.match(prompt, /Always reply in Chinese/);
+  assert.doesNotMatch(prompt, /Never write words/, 'the clips rule is replaced, not kept');
+  const tools = toolsOf({ ...resolveBody('pet'), fixedTools: ['set_reply_language'] }, 'tts');
+  assert.ok(tools.some((tool) => tool.function.name === 'set_reply_language'));
+  const silent = toolsOf({ ...resolveBody('pet'), fixedTools: ['set_reply_language'] }, 'clips');
+  assert.equal(silent.some((tool) => tool.function.name === 'set_reply_language'), false,
+    'a body that answers in clips has no reply language to set');
+});
+
+test('a pet switched to tts is not told it cannot talk', () => {
+  // The default pet seed says "You cannot talk", which contradicts a character
+  // that carries its reply in words. The persona seed follows the reply; the
+  // constraints and reply rules are replaced the same way they always were.
+  const prompt = buildSystemPrompt({ replyLang: null, reply: 'tts', body: resolveBody('pet') });
+  assert.doesNotMatch(prompt, /You cannot talk/);
+  assert.match(prompt, /answer in words/);
+  assert.match(prompt, /read aloud/);
+  assert.doesNotMatch(prompt, /Never write words/);
+
+  // A persona the person wrote is still the character's, whatever the reply.
+  const own = buildSystemPrompt({ replyLang: null, persona: 'I am Rex.', reply: 'tts', body: resolveBody('pet') });
+  assert.ok(own.startsWith('I am Rex.'));
+  assert.doesNotMatch(own, /answer in words/);
+});
+
+test('a tarot reader switched to clips is not told its words are read aloud', () => {
+  const prompt = buildSystemPrompt({ replyLang: null, reply: 'clips', body: resolveBody('tarot') });
+  assert.doesNotMatch(prompt, /read aloud/);
+  assert.match(prompt, /Never write words/);
+  // The screen still shows the card the reading is about.
+  assert.match(prompt, /appears on the screen/);
+});
+
+test('a toy switched to clips stops talking and stops being told it is read aloud', () => {
+  const prompt = buildSystemPrompt({ replyLang: null, reply: 'clips', body: resolveBody('toy') });
+  assert.match(prompt, /Never write words/);
+  assert.doesNotMatch(prompt, /read aloud/, 'the spoken rule is replaced, not kept');
+  assert.notEqual(prompt, SYSTEM_PROMPT);
+});
+
+test('a tarot reader switched to clips loses its own spoken line', () => {
+  // The preset persona is the character's own text (it still describes what
+  // the screen is for); a neutral persona isolates the reply rule the switch
+  // must replace.
+  const prompt = buildSystemPrompt({
+    replyLang: null, persona: 'You are a tarot reader.', reply: 'clips', body: resolveBody('tarot'),
+  });
+  assert.match(prompt, /Never write words/);
+  assert.doesNotMatch(prompt, /read aloud/);
+});
+
+test('tarot still has no language tool', () => {
+  const tools = toolsOf(resolveBody('tarot'), 'tts');
+  assert.equal(tools.some((tool) => tool.function.name === 'set_reply_language'), false);
+});
+
+test('the prompt is the body\'s constraints, not a branch on its id', () => {
+  // The body no longer owns the voice (that is the preset persona); what it
+  // owns is the list of facts the model must not negotiate with.
   const body = resolveBody('none');
-  body.prompts.voice = 'No part of you moves, and today that is fine.';
-  const p = buildSystemPrompt({ replyLang: null, body });
+  body.constraints = ['No part of you moves, and today that is fine.'];
+  const p = buildSystemPrompt({ replyLang: null, persona: 'A bare board.', body });
   assert.match(p, /No part of you moves, and today that is fine\./);
   assert.ok(!p.includes('You cannot drive, turn, walk or go anywhere.'));
 });
 
-test('the rules are the body\'s list, in the order it keeps them', () => {
+test('the constraints are the body\'s list, in the order it keeps them', () => {
   const body = resolveBody('none');
-  const original = body.prompts.rules.join('\n');
-  body.prompts.rules = [...body.prompts.rules].reverse();
+  const original = body.constraints.join('\n');
+  body.constraints = [...body.constraints].reverse();
   const p = buildSystemPrompt({ replyLang: null, body });
-  assert.ok(p.includes(body.prompts.rules.join('\n')));
+  assert.ok(p.includes(body.constraints.join('\n')));
   assert.ok(!p.includes(original), 'the template order is not baked in');
 });
 
-test('the read-aloud paragraph is the body\'s data, not derived from reply', () => {
-  // Both bodies speak (`reply: 'tts'`), so a paragraph derived from `reply`
-  // would appear in both. It does not: only the body whose `prompts.rules`
-  // carry it gets it. That is why a body written from scratch can lack it.
-  const silent = resolveBody('none');
-  silent.prompts.rules = ['- Answer in one breath.'];
-  const p = buildSystemPrompt({ replyLang: null, body: silent });
-  assert.equal(silent.reply, 'tts');
-  assert.ok(!p.includes('read aloud'), 'no derived read-aloud paragraph');
-  assert.match(buildSystemPrompt({ replyLang: null, body: resolveBody('none') }), /Your reply is read aloud/);
+test('a body that already says its reply gets no second copy', () => {
+  // A preset carries today's reply words verbatim among its constraints, so
+  // the reply table must not repeat them; a body that does not say them gets
+  // them from `reply`.
+  const still = buildSystemPrompt({ replyLang: null, reply: 'tts', body: resolveBody('none') });
+  assert.equal(still, GOLDEN.still, 'the read-aloud paragraph is not duplicated');
+  const bare = resolveBody('none');
+  bare.constraints = ['- Answer in one breath.'];
+  const p = buildSystemPrompt({ replyLang: null, reply: 'tts', body: bare });
+  assert.match(p, /- Answer in one breath\.\n- Reply in the same language the user spoke\./, 'reply adds the rules the body lacks');
 });
 
 test('an action\'s rules follow the body\'s, in actions order', () => {
@@ -1644,7 +1703,7 @@ test('an action\'s rules follow the body\'s, in actions order', () => {
     { ...base, name: 'hum', rules: '- ACTION TWO' },
   ];
   const p = buildSystemPrompt({ replyLang: null, body });
-  assert.ok(p.includes(`${body.prompts.rules.join('\n')}\n- ACTION ONE\n- ACTION TWO`));
+  assert.ok(p.includes(`${body.constraints.join('\n')}\n- ACTION ONE\n- ACTION TWO`));
 });
 
 test('the driving prompt is the one it always was, word for word', () => {
@@ -1673,7 +1732,7 @@ test('a persona replaces who it is, and nothing the tools or the speaker need', 
   }
   const driving = buildSystemPrompt({ replyLang: null, persona, body: resolveBody('toy') });
   assert.match(driving, /MUST call a tool/);
-  assert.match(driving, /wheels instead of legs/);
+  assert.match(driving, /never invent a long duration/);
   assert.match(buildSystemPrompt({ replyLang: null, persona, body: resolveBody('none') }), /never pretend you moved/);
 });
 
@@ -1682,6 +1741,15 @@ test('an empty persona is the default one, and a long one is cut', () => {
   assert.ok(SYSTEM_PROMPT.startsWith(DEFAULT_PERSONA));
   const p = buildSystemPrompt({ replyLang: null, persona: 'x'.repeat(MAX_PERSONA + 50) });
   assert.ok(p.startsWith('x'.repeat(MAX_PERSONA) + '\n\n'));
+});
+
+test('a body with no preset of its own still gets the voice-only seed', () => {
+  // A plugin is built on the voice-only template; its id has no entry in
+  // PRESET_PERSONA, so an empty persona must fall back to the voice-only seed
+  // (including "No part of you moves"), not to a generic creature with a body.
+  const plug = { ...resolveBody('none'), id: 'plug', template: /** @type {any} */ (undefined) };
+  const p = buildSystemPrompt({ replyLang: null, persona: '', body: plug });
+  assert.match(p, /No part of you moves/);
 });
 
 test('the face is the persona\'s to claim: no body part mentions one', () => {
