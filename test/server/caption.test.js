@@ -34,6 +34,7 @@ test('splits a word only when it alone is wider than a line', () => {
 });
 
 test('no wrapped line exceeds maxChars', () => {
+  /** @type {[string, number][]} */
   const cases = [
     ['The quick brown fox jumps over the lazy dog', 10],
     ['你好，世界！这是一个测试。', 4],
@@ -56,8 +57,8 @@ test('render outputs a JPEG at the requested size, with or without a base frame'
       const out = await renderer.render(frame, size, ['hello', 'world']);
       assert.deepEqual([out[0], out[1]], [0xff, 0xd8], 'JPEG magic');
       const meta = await sharp(out).metadata();
-      assert.equal(meta.width, size.w);
-      assert.equal(meta.height, size.h);
+      assert.equal(Number(meta.width), size.w);
+      assert.equal(Number(meta.height), size.h);
     }
   }
 });
@@ -66,19 +67,20 @@ test('renders XML-sensitive text without throwing', async () => {
   const renderer = createCaptionRenderer();
   const out = await renderer.render(null, { w: 160, h: 128 }, ['<&>', 'a < b & c > d']);
   const meta = await sharp(out).metadata();
-  assert.deepEqual([meta.width, meta.height], [160, 128]);
+  assert.deepEqual([Number(meta.width), Number(meta.height)], [160, 128]);
 });
 
 test('fits wide Latin conservatively and reports a floor clip', async () => {
   // 42 wide capitals are 21 cells by maxChars but ~27 em of real glyphs, so a
   // 0.5-cell fit picks 7 px and clips them; only the conservative 0.6-cell
   // estimate reaches the 6 px floor — and says so.
+  /** @type {string[]} */
   const logged = [];
   const renderer = createCaptionRenderer({ log: (line) => logged.push(line) });
   const out = await renderer.render(null, { w: 160, h: 128 }, ['W'.repeat(42)]);
   assert.deepEqual([out[0], out[1]], [0xff, 0xd8], 'JPEG magic');
   const meta = await sharp(out).metadata();
-  assert.deepEqual([meta.width, meta.height], [160, 128]);
+  assert.deepEqual([Number(meta.width), Number(meta.height)], [160, 128]);
   assert.ok(logged.some((line) => /clipped/.test(line)), `log: ${logged.join(' | ')}`);
 });
 
@@ -100,6 +102,6 @@ test('empty or whitespace text wraps to nothing and renders a blank frame', asyn
   for (const lines of [[], ['', '   ']]) {
     const out = await renderer.render(null, { w: 160, h: 128 }, lines);
     const meta = await sharp(out).metadata();
-    assert.deepEqual([meta.width, meta.height], [160, 128]);
+    assert.deepEqual([Number(meta.width), Number(meta.height)], [160, 128]);
   }
 });
