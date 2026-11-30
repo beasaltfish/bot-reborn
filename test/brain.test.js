@@ -1607,11 +1607,30 @@ test('a pet switched to tts gains the spoken rule and the language tool', () => 
   const prompt = buildSystemPrompt({ replyLang: 'zh', reply: 'tts', body: resolveBody('pet') });
   assert.match(prompt, /read aloud/);
   assert.match(prompt, /Always reply in Chinese/);
+  assert.doesNotMatch(prompt, /Never write words/, 'the clips rule is replaced, not kept');
   const tools = toolsOf({ ...resolveBody('pet'), fixedTools: ['set_reply_language'] }, 'tts');
   assert.ok(tools.some((tool) => tool.function.name === 'set_reply_language'));
   const silent = toolsOf({ ...resolveBody('pet'), fixedTools: ['set_reply_language'] }, 'clips');
   assert.equal(silent.some((tool) => tool.function.name === 'set_reply_language'), false,
     'a body that answers in clips has no reply language to set');
+});
+
+test('a toy switched to clips stops talking and stops being told it is read aloud', () => {
+  const prompt = buildSystemPrompt({ replyLang: null, reply: 'clips', body: resolveBody('toy') });
+  assert.match(prompt, /Never write words/);
+  assert.doesNotMatch(prompt, /read aloud/, 'the spoken rule is replaced, not kept');
+  assert.notEqual(prompt, SYSTEM_PROMPT);
+});
+
+test('a tarot reader switched to clips loses its own spoken line', () => {
+  // The preset persona is the character's own text (it still describes what
+  // the screen is for); a neutral persona isolates the reply rule the switch
+  // must replace.
+  const prompt = buildSystemPrompt({
+    replyLang: null, persona: 'You are a tarot reader.', reply: 'clips', body: resolveBody('tarot'),
+  });
+  assert.match(prompt, /Never write words/);
+  assert.doesNotMatch(prompt, /read aloud/);
 });
 
 test('tarot still has no language tool', () => {
@@ -1698,6 +1717,15 @@ test('an empty persona is the default one, and a long one is cut', () => {
   assert.ok(SYSTEM_PROMPT.startsWith(DEFAULT_PERSONA));
   const p = buildSystemPrompt({ replyLang: null, persona: 'x'.repeat(MAX_PERSONA + 50) });
   assert.ok(p.startsWith('x'.repeat(MAX_PERSONA) + '\n\n'));
+});
+
+test('a body with no preset of its own still gets the voice-only seed', () => {
+  // A plugin is built on the voice-only template; its id has no entry in
+  // PRESET_PERSONA, so an empty persona must fall back to the voice-only seed
+  // (including "No part of you moves"), not to a generic creature with a body.
+  const plug = { ...resolveBody('none'), id: 'plug', template: /** @type {any} */ (undefined) };
+  const p = buildSystemPrompt({ replyLang: null, persona: '', body: plug });
+  assert.match(p, /No part of you moves/);
 });
 
 test('the face is the persona\'s to claim: no body part mentions one', () => {

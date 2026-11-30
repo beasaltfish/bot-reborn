@@ -7,12 +7,13 @@
 
 import { t } from './strings.js';
 import {
-  TEMPLATES, resolveBody, defaultReply, PRESET_PERSONA, RULE_NO_WORDS, RULES_SPOKEN,
+  TEMPLATES, resolveBody, defaultReply, PRESET_PERSONA,
+  RULE_NO_WORDS, RULE_TAROT_SPOKEN, RULES_SPOKEN,
 } from './bodies.js';
 import { drawRandom, describeDraw } from './tarot.js';
 import { VERBS } from './verbs.js';
 import { expand, expectationOf, fitsSchema, withoutWalked } from './actions.js';
-import { DEFAULT_PERSONA, MAX_PERSONA } from './persona.js';
+import { MAX_PERSONA } from './persona.js';
 
 // Re-exported so existing importers (the admin page, brain's own tests) keep
 // reading them from here; the values live in `persona.js`.
@@ -147,32 +148,62 @@ function returningToolsOf(body) {
 // talk the model out of calling a tool.
 
 /**
- * The rules a reply mode adds. `tts` is today's `RULES_SPOKEN`; `clips` is the
- * pet's last line. The strings live in `core/bodies.js` because the presets
- * carry them verbatim among their constraints — the frozen prompt was written
- * that way — and two copies would drift.
- * @param {'tts' | 'clips'} reply
- * @returns {string[]}
+ * A constraint list with the named lines removed. A constraint may be several
+ * lines (a preset's rules are one block), so each line is matched exactly and
+ * the block is joined back; a block that only held those lines is dropped and
+ * a non-string patch is passed through for `bodyProblem` to refuse.
+ * @param {any[]} constraints
+ * @param {string[]} lines
+ * @returns {any[]}
  */
-function replyRules(reply) {
-  return reply === 'clips' ? [RULE_NO_WORDS] : [RULES_SPOKEN];
+function withoutLines(constraints, lines) {
+  const drop = new Set(lines);
+  /** @type {any[]} */
+  const out = [];
+  for (const block of constraints) {
+    if (typeof block !== 'string') { out.push(block); continue; }
+    const kept = block.split('\n').filter((line) => !drop.has(line));
+    if (kept.length > 0) out.push(kept.join('\n'));
+  }
+  return out;
+}
+
+/** Whether this body already says its reply is read aloud. */
+function saysSpoken(constraints) {
+  return constraints.some((block) => typeof block === 'string'
+    && (block.includes(RULES_SPOKEN) || block.includes(RULE_TAROT_SPOKEN)));
+}
+
+/** Whether this body already says it must not write words. */
+function saysNoWords(constraints) {
+  return constraints.some((block) => typeof block === 'string'
+    && block.split('\n').includes(RULE_NO_WORDS));
 }
 
 /**
- * The reply rules this body does not already say. A preset's constraints
- * already carry the words for its own default reply, so appending them again
- * would say the same thing twice; a character that switches reply (a pet to
- * tts, a toy to clips) gets the words its body never had.
+ * The body's constraints with the reply-derived lines replaced for the chosen
+ * reply. A reply switch must not accumulate rules: pet→tts drops the pet's
+ * "Never write words" line, toy→clips drops `RULES_SPOKEN`, and tarot→clips
+ * drops its own spoken line. A preset's default reply leaves its constraints
+ * exactly as they are, which is what keeps the golden prompts byte-identical.
+ *
+ * The tarot line counts as "already spoken" because it is the same promise in
+ * the tarot reader's own words; appending `RULES_SPOKEN` as well would change
+ * the frozen prompt and say it twice.
  * @param {'tts' | 'clips'} reply
- * @param {string[]} constraints
- * @returns {string[]}
+ * @param {any[]} constraints
+ * @returns {any[]}
  */
-function missingReplyRules(reply, constraints) {
-  const said = constraints.join('\n');
-  const covered = reply === 'clips'
-    ? said.includes(RULE_NO_WORDS)
-    : /read aloud/i.test(said);
-  return covered ? [] : replyRules(reply);
+function replyConstraints(reply, constraints) {
+  if (reply === 'clips') {
+    const kept = withoutLines(
+      constraints.filter((block) => block !== RULES_SPOKEN),
+      [RULE_TAROT_SPOKEN],
+    );
+    return saysNoWords(kept) ? kept : [...kept, RULE_NO_WORDS];
+  }
+  const kept = withoutLines(constraints, [RULE_NO_WORDS]);
+  return saysSpoken(kept) ? kept : [...kept, RULES_SPOKEN];
 }
 
 /**
@@ -201,15 +232,13 @@ export function buildSystemPrompt(cfg) {
   const body = cfg.body ?? resolveBody('toy');
   const id = body.template ?? body.id;
   const reply = cfg.reply ?? defaultReply(id);
+  // A plugin body has no preset of its own, but `bodyFrom` builds it on the
+  // voice-only template, so the voice-only seed is its seed too.
   const personaBlock = cfg.persona?.trim().slice(0, MAX_PERSONA)
     || PRESET_PERSONA[id]
-    || DEFAULT_PERSONA;
+    || PRESET_PERSONA.none;
 
-  const constraints = body.constraints ?? [];
-  const rules = [
-    ...constraints,
-    ...missingReplyRules(reply, constraints),
-  ];
+  const rules = replyConstraints(reply, body.constraints ?? []);
   for (const action of body.actions) if (action.rules) rules.push(action.rules);
 
   let prompt = [personaBlock, rules.join('\n')].join('\n\n');

@@ -241,11 +241,32 @@ test('a constraint patch replaces the list; extraConstraints append', () => {
   assert.deepEqual(more.constraints, [...TEMPLATES.pet.constraints, 'Speak like a pirate.']);
 });
 
+test('a malformed constraints patch survives resolveBody and is refused', () => {
+  // The real entry point is `resolveBody`: silently dropping the typo would
+  // make a body read as if it had said nothing, instead of refusing it.
+  const mine = resolveBody('mine', {
+    template: 'pet',
+    constraints: /** @type {any} */ ('Say it plainly.'),
+  });
+  assert.equal(mine.constraints, 'Say it plainly.');
+  assert.match(bodyProblem(mine) ?? '', /constraints/);
+});
+
+test('display null removes the override instead of inheriting it', () => {
+  const base = resolveBody('pet');
+  assert.equal(base.display?.anims, 'pet');
+  const bare = resolveBody('pet', { display: null });
+  assert.equal('display' in bare, false);
+  assert.equal(bodyProblem(bare), null);
+});
+
 test('a display needs a screen, and caption values are positive integers', () => {
   const pet = row();
   assert.equal(displayProblem(pet), null);
   assert.match(displayProblem({ ...pet, channels: ['audio-in', 'audio-out'] }) ?? '', /screen/);
-  assert.match(crossProblem({ ...pet, capabilities: ['hear', 'speak'] }) ?? '', /show/);
+  const noShow = crossProblem({ ...pet, actions: [], capabilities: ['hear', 'speak'] }) ?? '';
+  assert.match(noShow, /display needs the show capability/);
+  assert.doesNotMatch(noShow, /screen/, 'the screen is there; only the capability is missing');
   assert.match(
     displayProblem({ ...pet, display: { caption: { lines: 0, maxChars: 40 } } }) ?? '',
     /lines/,

@@ -211,6 +211,13 @@ ${RULE_NO_WORDS}`;
 const BODY_TAROT = `You are a tarot reader who lives on a small screen. When a card is drawn it
 appears on the screen in front of the person, and what you say is read aloud to them.`;
 
+/**
+ * The tarot reader's own "spoken" line. It is a reply-derived line like
+ * `RULES_SPOKEN`, but worded for a reading; the brain swaps it out when a
+ * character switches the tarot body to clips.
+ */
+export const RULE_TAROT_SPOKEN = '- Your reply is read aloud. Use plain spoken language — no markdown, no lists, no code blocks.';
+
 const RULES_TAROT = `- To draw a card, call \`draw_card\`. It gives you the card, which way up it is, and its
   meaning. After that, give the reading. Never call \`draw_card\` again to look for a better card.
 - Keep the reading to 80 Chinese characters or 50 English words at most.
@@ -219,7 +226,7 @@ const RULES_TAROT = `- To draw a card, call \`draw_card\`. It gives you the card
   death, illness, law or investment, and never tell anyone what big decision to make. If pressed, say
   it is only a point of view to think with.
 - Use only the meaning you were given. Do not describe what is drawn on the card: you cannot see the picture.
-- Your reply is read aloud. Use plain spoken language — no markdown, no lists, no code blocks.`;
+${RULE_TAROT_SPOKEN}`;
 
 /** The last line of the wheels prompt: a default, and the word for "a little". */
 const RULE_DURATION = `- duration_ms: default 600; use ${MIN_DURATION_MS} for "just a little".`;
@@ -523,12 +530,16 @@ export function resolveBody(id, patch = {}) {
   // shape: a malformed extra list would spread a string one letter at a time.
   // `constraints` is the old replacement semantics; only `extraConstraints`
   // appends, and it can never delete a fact the body declares.
-  const constraints = Array.isArray(patch.constraints)
-    ? [...patch.constraints]
-    : [
+  // An explicitly provided replacement is passed through even when its shape
+  // is wrong: `bodyProblem` refuses it with one sentence, and rewriting it here
+  // would hide the typo. `null` reads as absent, the way a list override is
+  // removed. `extraConstraints` appends, and is guarded the same way.
+  const constraints = patch.constraints === undefined || patch.constraints === null
+    ? [
       ...(base.constraints ?? []),
       ...(Array.isArray(patch.extraConstraints) ? patch.extraConstraints : []),
-    ];
+    ]
+    : patch.constraints;
   const rawTriggers = /** @type {any} */ (patch.triggers ?? base.triggers ?? []);
   const triggerSource = Array.isArray(rawTriggers) ? rawTriggers : [];
   const actionNames = new Set(actions.map((a) => a.name));
@@ -537,15 +548,20 @@ export function resolveBody(id, patch = {}) {
   // would keep a trigger nothing can satisfy and no way to remove it;
   // `bodyProblem` stays strict for bodies written by hand.
   const triggers = triggerSource.filter((t) => actionNames.has(t.action));
-  const display = patch.display ?? base.display;
+  // `null` is how the admin removes a display override, so it must not read
+  // as "inherit the template's" — that would make the removal undo itself on
+  // the next load.
+  const display = patch.display === undefined ? base.display : patch.display;
 
   const copy = structuredClone(base);
   delete copy.triggers;
+  delete copy.display;
   // Fields from the old shape: a plugin body loaded before the manifest
   // migration may still carry them, and a resolved body must not.
   delete copy.prompts;
   delete copy.reply;
   delete copy.firmware;
+  if (display !== undefined && display !== null) copy.display = structuredClone(display);
 
   return {
     ...copy,
@@ -557,7 +573,6 @@ export function resolveBody(id, patch = {}) {
     ways: structuredClone(base.ways),
     actions: structuredClone(actions),
     constraints,
-    ...(display === undefined ? {} : { display: structuredClone(display) }),
     // An explicit `triggers` in the patch stays explicit even when empty: an
     // absent key means "inherit the template's", so a deleted shake would come
     // back on the next load.
@@ -788,8 +803,12 @@ export function crossProblem(body) {
     return `${id}: a body cannot both pose and draw — one screen, one surface`;
   }
 
-  if (row?.display !== undefined && row.display !== null && !capabilities.includes('show')) {
-    return `${id}: a display needs the show capability and a screen channel`;
+  if (row?.display !== undefined && row.display !== null) {
+    /** @type {string[]} */
+    const missing = [];
+    if (!capabilities.includes('show')) missing.push('the show capability');
+    if (!channels.includes('screen')) missing.push('a screen channel');
+    if (missing.length > 0) return `${id}: a display needs ${missing.join(' and ')}`;
   }
 
   // A capability is a promise the board must keep: the ears need an audio-in,
