@@ -381,7 +381,7 @@ export function bodyFrom(manifest) {
     ...(typeof m.ending === 'string' ? { ending: m.ending } : {}),
     // A bench body is wired and simulated, not worn by a character: it is
     // reached by no source, and it carries no firmware of its own.
-    ...(adoptable ? {} : { ways: [{ source: 'none', needs: [] }], firmware: null, adoptable: false }),
+    ...(adoptable ? {} : { ways: [{ source: 'none', needs: [] }], adoptable: false }),
     // What a person reads and what the bench draws travel with the body: a body
     // the page cannot see the wiring of is a body with no project.
     ...(m.wiring ? { wiring: structuredClone(m.wiring) } : {}),

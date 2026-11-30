@@ -15,7 +15,7 @@ test('button-led loads from its manifest', () => {
   assert.ok(body);
   assert.equal(body.adoptable, false);
   assert.deepEqual(body.ways.map((way) => way.source), ['none']);
-  assert.equal(body.firmware, null);
+  assert.equal('firmware' in body, false, 'a bench body carries no firmware');
   assert.deepEqual((body.behaviors ?? []).map((behavior) => behavior.on.level), ['low', 'high']);
   assert.deepEqual((body.resources ?? []).map((resource) => [resource.name, resource.gpio]), [['button', 4], ['led', 5]]);
 });
