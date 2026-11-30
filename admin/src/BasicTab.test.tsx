@@ -1,6 +1,7 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/react';
 import type { ReactNode } from 'react';
+import { TEMPLATES, registerPlugins } from '../../core/bodies.js';
 import { BasicTab } from './BasicTab';
 import type { Detail } from './types';
 
@@ -13,6 +14,12 @@ const detail = (): Detail => ({
     lang: 'en', replyLang: null, bargeIn: true, wakeWord: false,
     body: { id: 'toy' }, persona: '',
   }, endpoints: [], savedReflexes: [], online: false,
+});
+
+afterEach(() => {
+  // The plugin registry is process-wide; a body registered for one test must
+  // not leak into the next.
+  registerPlugins({});
 });
 
 const renderTab = (advanced?: ReactNode) =>
@@ -65,5 +72,25 @@ describe('BasicTab', () => {
     d.config.reply = 'tts';
     render(<BasicTab detail={d} update={vi.fn()} onToken={vi.fn()} />);
     expect(screen.getByLabelText('Reply')).toHaveValue('tts');
+  });
+
+  it('shows clips and disables the spoken option for a body that cannot speak', () => {
+    // A registered plugin without `speak`: the resolved body is the truth the
+    // brain uses, not the template name.
+    registerPlugins({
+      silent: {
+        ...structuredClone(TEMPLATES.none),
+        id: 'silent',
+        capabilities: ['hear'],
+        label: { en: 'Silent', zh: '无声' },
+      },
+    });
+    const d = detail();
+    d.config.body = { id: 'silent', template: 'silent' };
+    d.config.reply = 'tts';
+    render(<BasicTab detail={d} update={vi.fn()} onToken={vi.fn()} />);
+    expect(screen.getByLabelText('Reply')).toHaveValue('clips');
+    expect(screen.getByRole('option', { name: /spoken aloud/i })).toBeDisabled();
+    expect(screen.getByText(/cannot speak/i)).toBeInTheDocument();
   });
 });

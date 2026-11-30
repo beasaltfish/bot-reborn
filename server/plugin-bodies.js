@@ -35,9 +35,11 @@ const BODY_FILE = 'body.json';
  * the disk is never rewritten on a read — an installed module keeps working
  * without a migration pass. The returned body is also put through
  * `bodyProblem`, so a plugin cannot be the one place a body slips past the
- * rules the templates keep.
+ * rules the templates keep. The manifest travels back with it, in the v2
+ * sections and naming only what the file declared: the admin page edits the
+ * whole file, and a field it never received cannot be saved.
  * @param {string} raw
- * @returns {{ body: import('../core/bodies.js').Body } | { problem: string }}
+ * @returns {{ body: import('../core/bodies.js').Body, manifest: Record<string, any> } | { problem: string }}
  */
 function readPlugin(raw) {
   let parsed;
@@ -53,7 +55,38 @@ function readPlugin(raw) {
   if (problem) return { problem };
   const body = bodyFrom(manifest);
   const refused = bodyProblem(body);
-  return refused ? { problem: refused } : { body };
+  if (refused) return { problem: refused };
+  // `normalizeManifest` fills the voice-only hardware when the file said
+  // nothing. Those defaults are the brain's, not the author's: the admin page
+  // saves the file back, so the copy it receives names only what the file
+  // declared. (A save still normalizes on the way in, as it always did.)
+  const hardware = parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+    ? (/** @type {Record<string, any>} */ (parsed).hardware ?? parsed)
+    : {};
+  for (const key of /** @type {const} */ (['capabilities', 'ways', 'channels'])) {
+    if (hardware[key] === undefined) delete manifest.hardware[key];
+  }
+  return { body, manifest };
+}
+
+/**
+ * The manifest each loaded plugin came from, by body id: sectioned for the
+ * page, but only fields the file declared. Kept beside the resolved bodies
+ * because the admin page saves a plugin back and must not lose what a `Body`
+ * does not carry as written (behaviors, ending, adoptable, display,
+ * constraints). Rebuilt on every `loadPlugins`, so a removed plugin leaves
+ * nothing behind.
+ * @type {Map<string, Record<string, any>>}
+ */
+const MANIFESTS = new Map();
+
+/**
+ * The manifests the loader last read. A copy: a caller cannot edit the file
+ * this brain will write on the next save.
+ * @returns {Record<string, Record<string, any>>}
+ */
+export function pluginManifests() {
+  return Object.fromEntries(MANIFESTS);
 }
 
 /**
@@ -71,6 +104,9 @@ export function loadPlugins(dir) {
   const bodies = {};
   /** @type {string[]} */
   const problems = [];
+  // This read is the whole plugin set: a body that is no longer on disk must
+  // not keep a manifest that the next save could write back to life.
+  MANIFESTS.clear();
 
   /** @type {import('node:fs').Dirent[]} */
   let entries;
@@ -115,6 +151,7 @@ export function loadPlugins(dir) {
       continue;
     }
     bodies[read.body.id] = read.body;
+    MANIFESTS.set(read.body.id, read.manifest);
   }
 
   return { bodies, problems };

@@ -23,6 +23,9 @@ import { lang, t, type Key } from './i18n';
 import type { BodyAction, Detail, Patch } from './types';
 
 type Body = import('../../core/bodies.js').Body;
+/** A plugin body as the page registers it: the resolved body plus the manifest
+ * the editor saves back. */
+type BenchBody = Body & { manifest?: Record<string, any> };
 
 const CAP: Record<string, Key> = {
   hear: 'capHear', speak: 'capSpeak', show: 'capShow', move: 'capMove',
@@ -53,6 +56,9 @@ interface PluginBody {
   examples: BodyAction[];
   wiring?: Body['wiring'];
   note?: Body['note'];
+  /** The normalized `body.json` this plugin came from, when the brain sent it.
+   * A save writes it back rather than a reconstruction of the resolved body. */
+  manifest?: Record<string, any>;
 }
 
 /** The string entries of a list from the brain, and nothing else. */
@@ -97,6 +103,9 @@ function asPlugin(value: unknown): PluginBody | null {
   if (!Array.isArray(resources) || !resources.every(named)) return null;
   const wiring = wiringOf(row.wiring);
   const note = text(row.note);
+  const manifest = row.manifest && typeof row.manifest === 'object' && !Array.isArray(row.manifest)
+    ? row.manifest as Record<string, any>
+    : undefined;
   return {
     id: row.id,
     label,
@@ -108,6 +117,7 @@ function asPlugin(value: unknown): PluginBody | null {
       : [],
     ...(wiring ? { wiring } : {}),
     ...(note ? { note: note as Body['note'] } : {}),
+    ...(manifest ? { manifest } : {}),
   };
 }
 
@@ -118,7 +128,7 @@ function asPlugin(value: unknown): PluginBody | null {
  * than on a template's.
  * @param {PluginBody} p @returns {Body}
  */
-function pluginBody(p: PluginBody): Body {
+function pluginBody(p: PluginBody): BenchBody {
   return {
     ...TEMPLATES.none,
     id: p.id,
@@ -130,6 +140,7 @@ function pluginBody(p: PluginBody): Body {
     actions: p.examples,
     ...(p.wiring ? { wiring: structuredClone(p.wiring) } : {}),
     ...(p.note ? { note: { ...p.note } } : {}),
+    ...(p.manifest ? { manifest: structuredClone(p.manifest) } : {}),
   };
 }
 
@@ -557,6 +568,7 @@ export function BodyTab({ detail, update }: { detail: Detail; update(p: Patch): 
           <BodyManifestEditor
             key={`manifest-${chosen}`}
             body={body}
+            manifest={(body as BenchBody).manifest ?? plugins.find((p) => p.id === body.id)?.manifest}
             resources={body.resources}
             commands={body.commands ?? []}
             actions={body.actions}

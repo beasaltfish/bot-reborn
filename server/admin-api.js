@@ -16,7 +16,7 @@ import { adoptModule, switchBody } from '../core/body-switch.js';
 import { verbsOf } from '../core/actions.js';
 import { installModule } from './modules.js';
 import { BODIES_DIR } from './plugin-startup.js';
-import { saveBody } from './plugin-bodies.js';
+import { pluginManifests, saveBody } from './plugin-bodies.js';
 
 const MAX_BODY = 64 * 1024;
 
@@ -115,6 +115,10 @@ export function createAdminApi(opts) {
     // agrees with the brain about `chosen`, `bodyProblem` and the actions box.
     if (path === '/api/bodies') {
       if (req.method !== 'GET') return send(405, { error: 'method not allowed' });
+      // The manifest the loader read, not just the fields a `Body` resolves to:
+      // saving a plugin back must not drop behaviors, ending, adoptable, display
+      // or constraints that the page would otherwise never see.
+      const manifests = pluginManifests();
       return send(200, Object.values(pluginBodies()).map((b) => ({
         id: b.id,
         label: { en: b.label.en, zh: b.label.zh },
@@ -129,6 +133,9 @@ export function createAdminApi(opts) {
         parts: b.parts ?? [],
         ...(b.wiring ? { wiring: structuredClone(b.wiring) } : {}),
         ...(b.note ? { note: { ...b.note } } : {}),
+        // Absent for a body registered without going through the loader (a
+        // test, or an older brain): the page then saves what it can see.
+        ...(manifests[b.id] ? { manifest: structuredClone(manifests[b.id]) } : {}),
       })));
     }
     // The modules the repository ships, and a way to install one into this

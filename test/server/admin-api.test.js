@@ -1,12 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { request, createServer } from 'node:http';
 import WebSocket from 'ws';
 import { createBrainServer } from '../../server/brain-server.js';
 import { createAdminApi, setupIdFor } from '../../server/admin-api.js';
+import { loadPlugins } from '../../server/plugin-bodies.js';
 import { createDistPages, FIXTURES_DIR } from '../../server/dist-pages.js';
 import { renderEarcons } from '../../server/audio/render.js';
 import { connectFakeBody } from '../../server/fake-body.js';
@@ -109,6 +110,42 @@ test('the plugin bodies the server loaded are offered to the admin', async (t) =
     examples: [example],
     note,
   }]);
+});
+
+test('a plugin body is offered with the manifest it was loaded from', async (t) => {
+  // A bench body is not just its resolved body: adoptable, ending, behaviors
+  // and display only exist in the file. The page saves a plugin back, so the
+  // file has to travel with the row.
+  const file = JSON.parse(readFileSync(
+    new URL('../../sim/bodies/button-led/body.json', import.meta.url), 'utf8',
+  ));
+  file.vendor = { board: 'acme' };
+  const dir = mkdtempSync(join(tmpdir(), 'plugin-manifest-'));
+  mkdirSync(join(dir, 'button-led'));
+  writeFileSync(join(dir, 'button-led', 'body.json'), JSON.stringify(file));
+  const { bodies, problems } = loadPlugins(dir);
+  assert.deepEqual(problems, []);
+  registerPlugins(bodies);
+  t.after(() => { registerPlugins({}); rmSync(dir, { recursive: true, force: true }); });
+  const r = await rig();
+  t.after(() => r.server.close());
+
+  const row = (await r.call('/api/bodies')).body[0];
+  assert.equal(row.id, 'button-led');
+  // The fields the page already read are still there.
+  assert.deepEqual(row.parts, file.parts);
+  assert.deepEqual(row.wiring, file.wiring);
+  // And the manifest the save merges into keeps what the resolved body drops.
+  assert.equal(row.manifest.adoptable, false);
+  assert.equal(row.manifest.ending, 'Press the button');
+  assert.equal(row.manifest.behaviors.length, 2);
+  assert.equal(row.manifest.behaviors[0].run[0].command, 'led_on');
+  assert.deepEqual(row.manifest.vendor, { board: 'acme' });
+  // The file named no abilities, so the page is not handed the voice-only
+  // defaults as if the author had written them.
+  assert.equal('capabilities' in row.manifest.hardware, false);
+  assert.equal('template' in row.manifest, false);
+  assert.equal('fixedTools' in row.manifest, false);
 });
 
 test('with no plugin installed, the admin is offered none', async (t) => {

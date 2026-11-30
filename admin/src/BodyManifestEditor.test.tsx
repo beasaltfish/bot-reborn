@@ -21,11 +21,15 @@ const wired = () => ({
   wiring: { links: [{ a: 'esp:GPIO5', b: 'led:A' }] },
 });
 
-const renderEditor = (over: Partial<ReturnType<typeof wired>> & Record<string, unknown> = {}) => {
+const renderEditor = (
+  over: Partial<ReturnType<typeof wired>> & Record<string, unknown> = {},
+  manifest?: Record<string, any>,
+) => {
   const body = { ...wired(), ...over };
   render(
     <BodyManifestEditor
       body={/** @type {any} */ (body)}
+      manifest={manifest}
       resources={body.resources}
       commands={body.commands}
       actions={/** @type {any} */ (body.actions)}
@@ -35,6 +39,30 @@ const renderEditor = (over: Partial<ReturnType<typeof wired>> & Record<string, u
   );
   return body;
 };
+
+/** The manifest `/api/bodies` now sends with a plugin: the file as loaded,
+ * sections and all. */
+const carried = () => ({
+  id: 'led-module',
+  adoptable: false,
+  ending: 'Turn it off',
+  label: { en: 'LED module', zh: 'LED 模块' },
+  parts: ['esp32', 'led-5mm'],
+  hardware: { resources: [{ kind: 'gpio', name: 'led', gpio: 5, direction: 'output', safe: 0 }] },
+  tools: {
+    commands: [{ name: 'led_on', run: [{ op: 'pin.write', args: { pin: 'led', level: 1 } }], timeoutMs: 500 }],
+    examples: [{ name: 'light_up', label: { en: 'Light up', zh: '点亮' }, say: 'On.', run: [{ command: 'led_on' }] }],
+  },
+  behaviors: [{ on: { resource: 'led', level: 'high' }, run: [{ command: 'led_on' }] }],
+  display: { anims: 'led' },
+  constraints: ['The LED is on GPIO5.'],
+  note: { en: 'On the bench.', zh: '在台子上。' },
+  wiring: { links: [{ a: 'esp:GPIO5', b: 'led:A' }] },
+  vendor: { board: 'acme' },
+  // Resolved, not file fields: a save must never write them back.
+  template: 'made-up',
+  fixedTools: ['set_reply_language'],
+});
 
 const sent = () => JSON.parse((globalThis.fetch as any).mock.calls[0][1].body);
 
@@ -65,26 +93,30 @@ describe('BodyManifestEditor', () => {
     expect(await screen.findByText(/Saved as bench-led/)).toBeInTheDocument();
   });
 
-  it('keeps the fields this form does not edit', async () => {
-    renderEditor({
-      note: { en: 'On the bench.', zh: '在台子上。' },
-      display: { anims: 'led' },
-      constraints: ['The LED is on GPIO5.'],
-      // A key no stage of this form knows yet belongs to whoever wrote it.
-      vendor: { board: 'acme' },
-    });
+  it('merges the edits into the manifest it was given', async () => {
+    const source = carried();
+    renderEditor({}, source);
     await userEvent.click(screen.getByText(/Pins and examples of led-module/));
     await userEvent.type(screen.getByLabelText(/Save as/), 'bench-led');
+    await userEvent.clear(screen.getByLabelText(/gpio \(led\)/));
+    await userEvent.type(screen.getByLabelText(/gpio \(led\)/), '6');
     await userEvent.click(screen.getByRole('button', { name: 'Save as a new body' }));
     const body = sent();
-    expect(body.note).toEqual({ en: 'On the bench.', zh: '在台子上。' });
+    // The edited field moved; every field the form does not edit is the file's.
+    expect(body.id).toBe('bench-led');
+    expect(body.hardware).toEqual({ resources: [{ kind: 'gpio', name: 'led', gpio: 6, direction: 'output', safe: 0 }] });
+    expect(body.tools).toEqual(source.tools);
+    expect(body.behaviors).toEqual(source.behaviors);
+    expect(body.ending).toBe('Turn it off');
+    expect(body.adoptable).toBe(false);
     expect(body.display).toEqual({ anims: 'led' });
     expect(body.constraints).toEqual(['The LED is on GPIO5.']);
+    expect(body.note).toEqual(source.note);
     expect(body.vendor).toEqual({ board: 'acme' });
-    expect(body.wiring).toEqual({ links: [{ a: 'esp:GPIO5', b: 'led:A' }] });
-    // Capabilities, ways and channels travel inside the hardware section.
-    expect(body.hardware.capabilities).toEqual(TEMPLATES.none.capabilities);
-    expect(body.hardware.ways).toEqual(TEMPLATES.none.ways);
+    // Neither a default the file did not declare nor a resolved field.
+    expect(body.hardware).not.toHaveProperty('capabilities');
+    expect(body).not.toHaveProperty('template');
+    expect(body).not.toHaveProperty('fixedTools');
   });
 
   it('says why a body with no example action cannot be saved', async () => {

@@ -13,9 +13,13 @@ export function BasicTab({ detail, update, onToken, advanced }:
   { detail: Detail; update(p: Patch): void; onToken(token: string): void; advanced?: ReactNode }) {
   const c = detail.config;
   // A character with no reply of its own follows its body's preset (a pet
-  // barks); showing that is more honest than showing an empty select.
+  // barks); showing that is more honest than showing an empty select. A body
+  // without `speak` cannot read anything aloud, and the brain falls back to
+  // clips there, so the page shows the same value and disables the other one.
   const body = resolveBody(c.body.id ?? 'toy', c.body);
-  const reply = c.reply ?? defaultReply(body.template ?? body.id);
+  const speaks = Array.isArray(body.capabilities) && body.capabilities.includes('speak');
+  const preset = defaultReply(body.template ?? body.id);
+  const reply = speaks ? (c.reply ?? preset) : 'clips';
   return (
     <>
       <div className="fields">
@@ -39,10 +43,10 @@ export function BasicTab({ detail, update, onToken, advanced }:
             value={reply}
             onChange={(e) => update({ config: { reply: e.target.value as 'tts' | 'clips' } })}
           >
-            <option value="tts">{t('replyTts')}</option>
+            <option value="tts" disabled={!speaks}>{t('replyTts')}</option>
             <option value="clips">{t('replyClips')}</option>
           </select>
-          <small>{t('replyHint')}</small>
+          <small>{t('replyHint')}{!speaks && <> {t('replyNoSpeak')}</>}</small>
         </label>
         <label>{t('persona')}
           <textarea

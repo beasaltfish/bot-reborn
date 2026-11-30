@@ -27,6 +27,54 @@ const fetchMock = (routes: Record<string, unknown>) => vi.stubGlobal('fetch', vi
   return { ok: true, json: async () => routes[path] };
 }));
 
+/** A bench body as `/api/bodies` sends it now: the flat fields the page reads,
+ * plus the manifest the file was. The save must keep every one of them. */
+const BUTTON = {
+  label: { en: 'Button and LED', zh: '按钮与 LED' },
+  parts: ['esp32', 'button-module', 'led-5mm'],
+  commands: [
+    { name: 'led_on', run: [{ op: 'pin.write', args: { pin: 'led', level: 1 } }], timeoutMs: 500 },
+    { name: 'led_off', run: [{ op: 'pin.write', args: { pin: 'led', level: 0 } }], timeoutMs: 500 },
+  ],
+  resources: [
+    { kind: 'gpio', name: 'button', gpio: 4, direction: 'input' },
+    { kind: 'gpio', name: 'led', gpio: 5, direction: 'output', safe: 0 },
+  ],
+  examples: [{ name: 'light_up', label: { en: 'Light up', zh: '点亮' }, say: 'On.', run: [{ command: 'led_on' }] }],
+  wiring: { links: [{ a: 'esp:GPIO5', b: 'led:A' }] },
+  note: { en: 'On the bench.', zh: '在台子上。' },
+  manifest: {
+    id: 'button-led',
+    adoptable: false,
+    ending: 'Press the button',
+    label: { en: 'Button and LED', zh: '按钮与 LED' },
+    parts: ['esp32', 'button-module', 'led-5mm'],
+    hardware: {
+      capabilities: ['hear', 'speak', 'show'],
+      ways: [{ source: 'board', needs: [{ part: 'board' }] }],
+      channels: ['audio-in', 'audio-out', 'screen'],
+      resources: [
+        { kind: 'gpio', name: 'button', gpio: 4, direction: 'input' },
+        { kind: 'gpio', name: 'led', gpio: 5, direction: 'output', safe: 0 },
+      ],
+    },
+    tools: {
+      commands: [
+        { name: 'led_on', run: [{ op: 'pin.write', args: { pin: 'led', level: 1 } }], timeoutMs: 500 },
+        { name: 'led_off', run: [{ op: 'pin.write', args: { pin: 'led', level: 0 } }], timeoutMs: 500 },
+      ],
+      examples: [{ name: 'light_up', label: { en: 'Light up', zh: '点亮' }, say: 'On.', run: [{ command: 'led_on' }] }],
+    },
+    behaviors: [{ on: { resource: 'button', level: 'low' }, run: [{ command: 'led_on' }] }],
+    display: { anims: 'button-led' },
+    constraints: ['The LED is on GPIO5.'],
+    wiring: { links: [{ a: 'esp:GPIO5', b: 'led:A' }] },
+    note: { en: 'On the bench.', zh: '在台子上。' },
+    vendor: { board: 'acme' },
+  },
+};
+const BUTTON_BODY = { id: 'button-led', ...BUTTON };
+
 /** One plugin as `/api/bodies` sends it: enough to build the body again. */
 const SERVO = {
   id: 'my-servo',
@@ -315,6 +363,25 @@ describe('BodyTab', () => {
     expect(sent.parts).toEqual(['esp32', 'servo']);
     expect(sent.wiring.links[0].b).toBe('servo:SIG');
     expect(sent.note).toEqual({ en: 'A servo on the bench.', zh: '台子上的舵机。' });
+  });
+
+  it('saves a plugin body with every field the page received', async () => {
+    fetchMock({ '/api/bodies': [BUTTON_BODY] });
+    const d = detail();
+    d.config.body = { id: 'button-led', template: 'button-led' };
+    renderTab(d);
+    await screen.findByRole('radio', { name: /button and led/i });
+    await userEvent.click(screen.getByText(/Pins and examples of button-led/));
+    await userEvent.type(screen.getByLabelText(/Save as/), 'bench-button');
+    await userEvent.click(screen.getByRole('button', { name: 'Save as a new body' }));
+    const call = (globalThis.fetch as any).mock.calls.find((entry: any[]) => String(entry[0]) === '/api/bodies/save');
+    const sent = JSON.parse(call[1].body);
+    // Everything but the chosen name is the manifest the brain sent: the
+    // behaviors, ending, adoptable marker, display and constraints a resolved
+    // body alone cannot tell the page about.
+    expect(sent).toEqual({ ...BUTTON.manifest, id: 'bench-button' });
+    expect(sent).not.toHaveProperty('template');
+    expect(sent).not.toHaveProperty('fixedTools');
   });
 
   it('accepts an action that calls a plugin command, and refuses one that does not', async () => {

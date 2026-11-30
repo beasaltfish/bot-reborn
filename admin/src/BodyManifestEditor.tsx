@@ -27,17 +27,20 @@ const RESOLVED_ONLY = new Set([
   'preview', 'hidden', 'fixedTools', 'template',
 ]);
 
-/** The manifest a save writes: the v2 sections plus what a person reads. */
+/** The manifest a save writes: the v2 sections plus what a person reads. The
+ * rest of the file — behaviors, ending, adoptable, display, constraints, any key
+ * a later stage adds — travels through as it came in. */
 type Manifest = Record<string, any> & {
   id: string,
   label: { en: string, zh: string },
   parts: string[],
-  hardware: { capabilities: string[], ways: unknown[], channels: string[], resources: Resource[] },
-  tools: { commands: any[], examples: BodyAction[], triggers?: unknown },
+  hardware: Record<string, any> & { resources: Resource[] },
+  tools: Record<string, any> & { commands: any[], examples: BodyAction[] },
   wiring?: any,
 };
 
-/** Everything the form does not edit, so a save keeps it. */
+/** Everything the form does not edit, so a save keeps it. Used only when the
+ * brain sent no manifest (an older brain, or a body registered by hand). */
 function unedited(body: Body): Record<string, any> {
   const kept: Record<string, any> = {};
   for (const [key, value] of Object.entries(body)) {
@@ -46,11 +49,22 @@ function unedited(body: Body): Record<string, any> {
   return kept;
 }
 
+/** The manifest the page received, without the two fields that are resolved
+ * rather than written. */
+function carried(manifest: Record<string, any>): Record<string, any> {
+  const base = structuredClone(manifest);
+  delete base.template;
+  delete base.fixedTools;
+  return base;
+}
+
 /**
- * @param {{ body: Body, resources: Resource[], commands: any[], actions: BodyAction[], wiring?: any, parts: string[] }} props
+ * @param {{ body: Body, manifest?: Record<string, any>, resources: Resource[], commands: any[], actions: BodyAction[], wiring?: any, parts: string[] }} props
  */
-export function BodyManifestEditor({ body, resources, commands, actions, wiring, parts }: {
+export function BodyManifestEditor({ body, manifest, resources, commands, actions, wiring, parts }: {
   body: Body,
+  /** The normalized `body.json` this body came from, when the brain sends it. */
+  manifest?: Record<string, any>,
   resources: Resource[],
   commands: any[],
   actions: BodyAction[],
@@ -102,40 +116,66 @@ export function BodyManifestEditor({ body, resources, commands, actions, wiring,
     setSaved(null);
     if (id.trim() === '') { setFailure(t('manifestNeedsId')); return; }
     if (examples.length === 0) { setFailure(t('manifestNeedsExample')); return; }
-    const manifest: Manifest = {
+    // Merge the edits into the manifest as it came in. A field this form does
+    // not edit is not rebuilt from the resolved body: behaviors, ending,
+    // adoptable, display and constraints belong to the file, and a default the
+    // body resolution invented must not be written back as if authored.
+    const source = manifest ? carried(manifest) : {
       ...unedited(body),
+      // No manifest to merge into (an older brain): the resolved body is the
+      // only copy there is, so its hardware has to travel.
+      capabilities: body.capabilities,
+      ways: body.ways,
+      channels: body.channels,
+      ...(body.triggers ? { triggers: body.triggers } : {}),
+    };
+    // A flat v1 file folds into the sections; a sectioned file keeps its own
+    // keys untouched, so a capability or channel this form does not edit
+    // survives either way.
+    const hardware = {
+      ...(source.hardware ?? {}),
+      ...(source.hardware ? {} : {
+        ...(source.capabilities !== undefined ? { capabilities: source.capabilities } : {}),
+        ...(source.ways !== undefined ? { ways: source.ways } : {}),
+        ...(source.channels !== undefined ? { channels: source.channels } : {}),
+      }),
+      resources: pins,
+    };
+    const tools = {
+      ...(source.tools ?? {}),
+      ...(source.tools ? {} : (source.triggers !== undefined ? { triggers: source.triggers } : {})),
+      commands,
+      examples,
+    };
+    const written: Manifest = {
+      ...source,
       id: id.trim(),
       label: { en: labelOf(body, 'en'), zh: labelOf(body, 'zh') },
       parts: [...parts],
-      // The section the form does edit, plus the abilities and channels that
-      // travel with it. A manifest that named no hardware would read as the
-      // voice-only shape, which is a different body than the one on the bench.
-      hardware: {
-        capabilities: structuredClone(body.capabilities),
-        ways: structuredClone(body.ways),
-        channels: structuredClone(body.channels),
-        resources: pins,
-      },
-      tools: {
-        ...(body.triggers ? { triggers: structuredClone(body.triggers) } : {}),
-        commands,
-        examples,
-      },
+      hardware,
+      tools,
       ...(wiring ? { wiring: wiringFor() } : {}),
     };
+    // The flat v1 aliases are the server's to fold, and the two resolved fields
+    // are not file fields at all: a save never writes what the brain owns.
+    for (const key of ['capabilities', 'ways', 'channels', 'resources', 'examples', 'commands', 'triggers']) {
+      delete written[key];
+    }
+    delete written.template;
+    delete written.fixedTools;
     setBusy(true);
     try {
       const res = await fetch('/api/bodies/save', {
         method: 'POST',
         headers: { 'X-Bot-Reborn': '1', 'Content-Type': 'application/json' },
-        body: JSON.stringify(manifest),
+        body: JSON.stringify(written),
       });
       const answer = await res.json().catch(() => ({}));
       if (!res.ok || typeof answer?.error === 'string') {
         setFailure(typeof answer?.error === 'string' ? answer.error : t('manifestSaveFailed'));
         return;
       }
-      setSaved(answer.id ?? manifest.id);
+      setSaved(answer.id ?? written.id);
     } catch {
       setFailure(t('manifestSaveFailed'));
     } finally {
