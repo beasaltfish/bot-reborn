@@ -8,7 +8,9 @@
 // (public domain; `node tools/tarot/fetch.js` downloads them). A card with no
 // scan there is drawn as a placeholder instead: a flat colour block and a
 // number. The JPEGs are committed: the brain loads
-// them at startup, and a machine with no sharp can still run the robot.
+// them at startup, so this tool is only needed to regenerate the art. Running
+// the brain still needs sharp — `server/screen/caption.js` imports it at boot
+// for captions — and this tool needs it as well.
 //
 // FONT: Noto Sans SC (SIL OFL), see below; nothing here depends on a system font.
 //

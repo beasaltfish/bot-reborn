@@ -212,8 +212,8 @@ body costs, and the actions the model may call.
 
 A screen body can also show the reply across the bottom of its picture as a
 caption, off by default until the **Display** editor on the **Body** tab turns
-it on for one character (the body's `display.caption`: a line count and a cell
-width).
+it on for one character (the character's `display.caption`: a line count and a
+cell width).
 
 A body's tools are yours to edit (the file key is `tools`; an older character
 may still say `actions`). The **Body** tab holds them as JSON, and once you write

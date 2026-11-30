@@ -269,13 +269,14 @@ frame that is late is a frame of the wrong thing. A frame sharp cannot draw is
 logged once and clears the band.
 
 `server/screen/caption.js` holds the two halves. `wrapCaption(text, limits)`
-wraps to the panel's cell budget — ASCII counts half a cell, CJK and wide
-characters one, Latin words keep together unless one alone is wider than a
-line, and text past the last line ends in `…`.
+wraps to the panel's cell budget — an ASCII code point counts half a cell and
+every other one counts one, so CJK breaks anywhere while Latin words keep
+together unless one alone is wider than a line — and text past the last line
+ends in `…`.
 `createCaptionRenderer().render(base, size, lines)` then composites an SVG band
 over the base JPEG with **sharp**, a runtime dependency installed with the rest
-of `npm install`; the caption is the only feature that needs it, and `robot.js`
-imports it at boot.
+of `npm install`; the caption is the only runtime feature that needs it, and
+`robot.js` imports it at boot.
 
 The text is drawn from a system font stack, not a font shipped in this repo:
 `'PingFang SC', 'Noto Sans CJK SC', 'Helvetica', 'Arial', sans-serif`. macOS
@@ -286,9 +287,10 @@ Chinese should be.
 `POST /api/screen/preview` (`server/admin-api.js`) draws what a caption will
 look like before the body is online: the same wrapper and the same renderer
 over the dark plate a frame with no picture gets. It takes
-`{ text, lines, maxChars, size? }` — 1–4 lines, 10–200 cells, a size from
-`frameSizes()` — and answers a JPEG, or one sentence naming the field that is
-wrong. It is the route the admin's Display editor calls.
+`{ text, lines, maxChars, size? }` — a non-empty string of at most 1000
+characters, 1–4 lines, 10–200 cells, a size from `frameSizes()` — and answers a
+JPEG, or one sentence naming the field that is wrong. It is the route the
+admin's Display editor calls.
 
 The board has not changed for any of this: it still receives a JPEG on the
 screen socket and decodes it. Nothing under `firmware/` knows a caption exists.

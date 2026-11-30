@@ -54,11 +54,13 @@ function isWide(cp) {
 }
 
 /**
- * A display cell: a CJK/fullwidth code point counts 1, ASCII 0.5. Everything
- * else (accented Latin, emoji) counts 1, which is the safe direction: it may
- * wrap earlier than a proportional font would, never later than the panel.
- * This is `wrapCaption`'s budget; fitting the SVG uses the wider estimate
- * below, because 0.5 cell is narrower than a capital Latin glyph really is.
+ * A display cell, as the code counts it: an ASCII code point (`< 0x80`) is 0.5
+ * and every other one is 1 — CJK and fullwidth, but also accented Latin and
+ * emoji, because the branch is ASCII versus not and nothing finer. That is the
+ * safe direction: it may wrap earlier than a proportional font would, never
+ * later than the panel. This is `wrapCaption`'s budget; fitting the SVG uses
+ * the wider estimate below, because 0.5 cell is narrower than a capital Latin
+ * glyph really is.
  * @param {string} text
  * @returns {number}
  */
