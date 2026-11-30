@@ -111,8 +111,9 @@ export interface Config {
    * `motion`. */
   body: BodyConfig;
   /** How the answer is carried. Absent in a file written before the field
-   * existed; the brain then follows the body's preset (`pet` barks). */
-  reply?: 'tts' | 'clips';
+   * existed, and `null` when the person chose "follow the body"; either way the
+   * brain follows the body's preset (`pet` barks). */
+  reply?: 'tts' | 'clips' | null;
   /** Empty means brain.js's DEFAULT_PERSONA. */
   persona: string;
 }

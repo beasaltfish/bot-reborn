@@ -4,6 +4,7 @@ import { CharacterList } from './CharacterList';
 import { BoardSetup } from './BoardSetup';
 import { NewCharacter } from './NewCharacter';
 import { useCharacters } from './useCharacters';
+import { takeBodies } from './pluginBodies';
 import { t } from './i18n';
 import type { EditorSlot, TabName } from './types';
 
@@ -55,6 +56,18 @@ export function App({ pollMs = 2000, renderEditor }: {
     };
     window.addEventListener('hashchange', onHash);
     return () => window.removeEventListener('hashchange', onHash);
+  }, []);
+  // Register the brain's plugin bodies once, before a tab can ask about one.
+  // Basic resolves the character's body to decide whether it can speak, and a
+  // registry that is only filled by the Body tab would answer "voice only" for
+  // a plugin until that tab had been opened.
+  useEffect(() => {
+    let live = true;
+    fetch('/api/bodies', { headers: { 'X-Bot-Reborn': '1' } })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((j: unknown) => { if (live) takeBodies(j); })
+      .catch(() => {});
+    return () => { live = false; };
   }, []);
 
   const banner = down ? <div className="banner" role="status">{t('serverDown')}</div> : null;

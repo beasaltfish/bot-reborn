@@ -319,8 +319,34 @@ describe('BodyTab', () => {
     expect(screen.getAllByRole('radio')).toHaveLength(5);
     const radio = screen.getByRole('radio', { name: /servo/i });
     const card = within(radio.closest('label') as HTMLElement);
-    expect(card.getByText(/voice only/i)).toBeVisible();
+    // A manifest that names no hardware is the voice-only shape, shown as the
+    // abilities it gives rather than as a category.
+    expect(card.getByText(/hears you · speaks/i)).toBeVisible();
     expect(card.getByText(/point/)).toBeVisible();
+  });
+
+  it('shows the abilities a plugin manifest declares, not voice-only', async () => {
+    const screenPlugin = {
+      id: 'screen-plugin',
+      label: { en: 'Screen plugin', zh: '屏幕插件' },
+      commands: [],
+      resources: [],
+      manifest: {
+        id: 'screen-plugin',
+        hardware: {
+          capabilities: ['hear', 'speak', 'show'],
+          ways: [{ source: 'board', needs: [{ part: 'board' }, { part: 'screen' }] }],
+          channels: ['audio-in', 'audio-out', 'screen'],
+        },
+      },
+    };
+    fetchMock({ '/api/bodies': [screenPlugin] });
+    renderTab(detail());
+    const radio = await screen.findByRole('radio', { name: /screen plugin/i });
+    const card = within(radio.closest('label') as HTMLElement);
+    expect(card.getByText(/hears you · speaks · shows/)).toBeVisible();
+    expect(card.queryByText(/voice only/i)).toBeNull();
+    expect(card.getByText(/ESP32-S3 board · SPI colour screen/)).toBeVisible();
   });
 
   it('picking a plugin body writes its id and the template it follows', async () => {

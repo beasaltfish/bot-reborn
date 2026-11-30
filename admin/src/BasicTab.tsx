@@ -20,6 +20,9 @@ export function BasicTab({ detail, update, onToken, advanced }:
   const speaks = Array.isArray(body.capabilities) && body.capabilities.includes('speak');
   const preset = defaultReply(body.template ?? body.id);
   const reply = speaks ? (c.reply ?? preset) : 'clips';
+  // An explicit null is the character saying "follow the body again"; an absent
+  // key is an old file and keeps showing the preset it already follows.
+  const shown = c.reply === null ? 'inherit' : reply;
   return (
     <>
       <div className="fields">
@@ -40,9 +43,12 @@ export function BasicTab({ detail, update, onToken, advanced }:
         <label>{t('reply')}
           <select
             aria-label={t('reply')}
-            value={reply}
-            onChange={(e) => update({ config: { reply: e.target.value as 'tts' | 'clips' } })}
+            value={shown}
+            onChange={(e) => update({
+              config: { reply: e.target.value === 'inherit' ? null : e.target.value as 'tts' | 'clips' },
+            })}
           >
+            <option value="inherit">{t('replyInherit')}</option>
             <option value="tts" disabled={!speaks}>{t('replyTts')}</option>
             <option value="clips">{t('replyClips')}</option>
           </select>
