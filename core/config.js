@@ -6,7 +6,9 @@
 // in one line, and flat stays backward compatible: a config written before a
 // field existed is simply missing that key.
 
-import { TEMPLATE_IDS, TEMPLATES, defaultReply, replyProblem, resolveBody } from './bodies.js';
+import {
+  TEMPLATE_IDS, TEMPLATES, bodyById, defaultReply, replyProblem, resolveBody,
+} from './bodies.js';
 
 export const CONFIG_KEY = 'voicebot.config';
 
@@ -239,7 +241,11 @@ function replyOf(stored, body) {
   try {
     resolved = resolveBody(body.id, body);
   } catch {
-    return preferred;
+    // A patch the resolver cannot read still has a base body, and the fallback
+    // must be judged against it: a mute preset's `tts` default is not an answer
+    // its hardware can carry.
+    const base = bodyById(body.template ?? body.id) ?? TEMPLATES.none;
+    return replyProblem(preferred, base) === null ? preferred : 'clips';
   }
   const fallback = replyProblem(preferred, resolved) === null ? preferred : 'clips';
   if (replyProblem(stored, resolved) !== null) return fallback;
@@ -259,7 +265,13 @@ function replyOf(stored, body) {
 function personaOf(p, body) {
   if (typeof p.persona === 'string' && p.persona.trim() !== '') return p.persona;
   if (TEMPLATE_IDS.includes(/** @type {any} */ (body.id))) return '';
-  return promptsOf(isPlain(p.body) ? p.body.prompts : undefined)?.voice ?? '';
+  // Read the voice on its own: a malformed `rules` costs that key, not the
+  // persona a body of one's own used to carry beside it.
+  const prompts = isPlain(p.body) ? p.body.prompts : undefined;
+  if (isPlain(prompts) && typeof prompts.voice === 'string' && prompts.voice.trim() !== '') {
+    return prompts.voice;
+  }
+  return '';
 }
 
 /**

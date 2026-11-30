@@ -667,6 +667,17 @@ test('a malformed prompts patch is dropped, and the template\'s own words apply'
   }
 });
 
+test('a malformed prompts.rules does not cost an old body its voice', () => {
+  // `promptsOf` drops the whole key when `rules` is not a list, because the
+  // prompt joins it. The persona is a separate fact and used to be recovered
+  // from the same object: a bad rules value must not silently erase the voice a
+  // body of one's own carried.
+  const c = loadConfig(fakeStorage({ [CONFIG_KEY]: JSON.stringify({
+    body: { id: 'my-dog', template: 'pet', tools: [], prompts: { voice: 'You are Rex.', rules: 'text' } },
+  }) }));
+  assert.equal(c.persona, 'You are Rex.');
+});
+
 test('the page\'s "use the template" sends null, which reads as inherited', () => {
   // A PATCH merges and cannot drop a key, so the admin removes the override by
   // sending null. It is not a tools list, so the next read drops it and the

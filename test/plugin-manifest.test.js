@@ -91,6 +91,23 @@ test('a v1 flat manifest is read as sections in memory', () => {
   assert.deepEqual(body.ways.map((way) => way.source), ['board']);
 });
 
+test('a v1 manifest that names show but no channels is given the screen channel', () => {
+  // Until 2026-11-30 a flat manifest could say `capabilities` without
+  // `channels`. Filling in the voice-only pair made `crossProblem` refuse a
+  // body its author wrote correctly ("show needs the screen channel").
+  const m = {
+    ...led(),
+    capabilities: ['hear', 'speak', 'show'],
+    ways: [{ source: 'board', needs: [{ part: 'board' }, { part: 'mic' }, { part: 'amp' }, { part: 'screen' }] }],
+    examples: [lightUp()],
+  };
+  const normalized = /** @type {any} */ (normalizeManifest(m)).manifest;
+  assert.deepEqual(normalized.hardware.channels, ['audio-in', 'audio-out', 'screen']);
+  assert.equal(manifestProblem(m), null);
+  const body = bodyFrom(m);
+  assert.deepEqual(body.channels, ['audio-in', 'audio-out', 'screen']);
+});
+
 test('a v2 nested manifest round-trips through normalize and builds the same body', () => {
   const m = screen();
   assert.equal(manifestProblem(m), null);

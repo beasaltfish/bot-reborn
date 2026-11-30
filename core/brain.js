@@ -7,7 +7,7 @@
 
 import { t } from './strings.js';
 import {
-  TEMPLATES, resolveBody, defaultReply, PRESET_PERSONA,
+  TEMPLATES, resolveBody, defaultReply, presetPersona, PRESET_PERSONA,
   RULE_NO_WORDS, RULE_TAROT_SPOKEN, RULES_SPOKEN,
 } from './bodies.js';
 import { drawRandom, describeDraw } from './tarot.js';
@@ -241,12 +241,12 @@ export function buildSystemPrompt(cfg) {
   const id = body.template ?? body.id;
   const reply = cfg.reply ?? defaultReply(id);
   // A plugin body has no preset of its own, but `bodyFrom` builds it on the
-  // voice-only template, so the voice-only seed is its seed too. The table is
-  // read as a lookup that may miss: `id` is any body's name, and the fallback
-  // is the voice-only seed.
-  const presets = /** @type {Record<string, string | undefined>} */ (PRESET_PERSONA);
+  // voice-only template, so the voice-only seed is its seed too. The reply is
+  // part of the seed: a pet switched to tts must not be told it cannot talk,
+  // and a tarot reader switched to clips must not be told its words are read
+  // aloud. A persona the person wrote always wins.
   const personaBlock = cfg.persona?.trim().slice(0, MAX_PERSONA)
-    || presets[id]
+    || presetPersona(id, reply)
     || PRESET_PERSONA.none;
 
   const rules = replyConstraints(reply, body.constraints ?? []);

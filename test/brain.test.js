@@ -1615,6 +1615,30 @@ test('a pet switched to tts gains the spoken rule and the language tool', () => 
     'a body that answers in clips has no reply language to set');
 });
 
+test('a pet switched to tts is not told it cannot talk', () => {
+  // The default pet seed says "You cannot talk", which contradicts a character
+  // that carries its reply in words. The persona seed follows the reply; the
+  // constraints and reply rules are replaced the same way they always were.
+  const prompt = buildSystemPrompt({ replyLang: null, reply: 'tts', body: resolveBody('pet') });
+  assert.doesNotMatch(prompt, /You cannot talk/);
+  assert.match(prompt, /answer in words/);
+  assert.match(prompt, /read aloud/);
+  assert.doesNotMatch(prompt, /Never write words/);
+
+  // A persona the person wrote is still the character's, whatever the reply.
+  const own = buildSystemPrompt({ replyLang: null, persona: 'I am Rex.', reply: 'tts', body: resolveBody('pet') });
+  assert.ok(own.startsWith('I am Rex.'));
+  assert.doesNotMatch(own, /answer in words/);
+});
+
+test('a tarot reader switched to clips is not told its words are read aloud', () => {
+  const prompt = buildSystemPrompt({ replyLang: null, reply: 'clips', body: resolveBody('tarot') });
+  assert.doesNotMatch(prompt, /read aloud/);
+  assert.match(prompt, /Never write words/);
+  // The screen still shows the card the reading is about.
+  assert.match(prompt, /appears on the screen/);
+});
+
 test('a toy switched to clips stops talking and stops being told it is read aloud', () => {
   const prompt = buildSystemPrompt({ replyLang: null, reply: 'clips', body: resolveBody('toy') });
   assert.match(prompt, /Never write words/);

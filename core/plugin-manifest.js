@@ -218,6 +218,26 @@ function voiceOnly() {
   };
 }
 
+/** The channel each capability needs. `move` rides the motors, not a channel. */
+const CHANNEL_OF = /** @type {Record<string, string | undefined>} */ ({
+  hear: 'audio-in', speak: 'audio-out', show: 'screen',
+});
+
+/**
+ * The channels a capability list implies, once each and in declaration order.
+ * A v1 file that named `show` before channels existed meant a screen; filling
+ * in the voice-only pair instead would make `crossProblem` refuse a body the
+ * author never wrote wrongly.
+ * @param {unknown} capabilities
+ * @returns {string[] | null} null when there is no list to derive from
+ */
+function channelsOf(capabilities) {
+  if (!Array.isArray(capabilities)) return null;
+  return [...new Set(capabilities
+    .map((capability) => CHANNEL_OF[String(capability)])
+    .filter((channel) => channel !== undefined))];
+}
+
 /**
  * One manifest, read into the four sections, whether the file nests them or
  * carries the v1 flat keys. Pure and in memory only: the file on disk is not
@@ -245,6 +265,11 @@ export function normalizeManifest(raw) {
   const hardware = nestedHardware ?? raw;
   const tools = nestedTools ?? raw;
   const defaults = voiceOnly();
+  // A file with neither capabilities nor channels gets the voice-only shape; one
+  // that named capabilities but no channels (the v1 flat spelling) gets the
+  // channels those capabilities need. Guessing voice-only there would make
+  // `show` fail `crossProblem` for a body its author wrote correctly.
+  const derivedChannels = channelsOf(hardware.capabilities);
 
   const manifest = /** @type {Record<string, any>} */ ({
     ...raw,
@@ -256,7 +281,8 @@ export function normalizeManifest(raw) {
       capabilities: hardware.capabilities === undefined
         ? defaults.capabilities : hardware.capabilities,
       ways: hardware.ways === undefined ? defaults.ways : hardware.ways,
-      channels: hardware.channels === undefined ? defaults.channels : hardware.channels,
+      channels: hardware.channels === undefined
+        ? (derivedChannels ?? defaults.channels) : hardware.channels,
       ...(hardware.resources !== undefined ? { resources: hardware.resources } : {}),
     },
     tools: {

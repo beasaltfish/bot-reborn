@@ -201,6 +201,15 @@ export const RULE_NO_WORDS = '- Never write words. Nobody will hear them.';
 const BODY_PET = `You are a golden retriever living on a small screen. You cannot talk: you
 bark, yip, whimper and growl. You can sit, shake a paw, spin round once, stand up, and lie down.`;
 
+/**
+ * The pet when its character carries the reply in words. The default pet
+ * persona says it cannot talk, which would contradict a `tts` answer; a
+ * character that switched reply gets this seed instead, and a character with a
+ * persona of its own keeps that persona.
+ */
+const BODY_PET_SPOKEN = `You are a golden retriever living on a small screen. You answer in words, and
+you may also bark, yip, whimper and growl. You can sit, shake a paw, spin round once, stand up, and lie down.`;
+
 const RULES_PET = `- When someone tells you to sit, shake, spin, stand up, or lie down — in any language — call
   \`pose\` with that pose. Add \`play_sound\` if it fits: a bark on a command
   of yours is what makes it a trick and not a diagram.
@@ -211,6 +220,13 @@ ${RULE_NO_WORDS}`;
 
 const BODY_TAROT = `You are a tarot reader who lives on a small screen. When a card is drawn it
 appears on the screen in front of the person, and what you say is read aloud to them.`;
+
+/**
+ * The tarot reader when its character answers in clips: the card still appears,
+ * but nothing is read aloud, so the default seed's promise would be false.
+ */
+const BODY_TAROT_SILENT = `You are a tarot reader who lives on a small screen. When a card is drawn it
+appears on the screen in front of the person.`;
 
 /**
  * The tarot reader's own "spoken" line. It is a reply-derived line like
@@ -236,6 +252,11 @@ const RULE_DURATION = `- duration_ms: default 600; use ${MIN_DURATION_MS} for "j
  * The persona a preset starts from: today's default creature, then the voice
  * the body used to carry in `prompts.voice`. A character with an empty persona
  * therefore reads exactly today's prompt.
+ *
+ * `PRESET_PERSONA` and the `RULE_*` fragments stay here rather than in
+ * `core/brain.js`, where the design sketch first put them: this is the one home
+ * for the seeded constraints and the reply-derived text, and the golden file
+ * proves the move changed none of the words.
  * @type {Record<'none' | 'pet' | 'tarot' | 'toy' | 'dry-run', string>}
  */
 export const PRESET_PERSONA = {
@@ -526,7 +547,10 @@ export function resolveBody(id, patch = {}) {
   const base = bodyById(wanted) ?? TEMPLATES.none;
 
   // `tools` is the config key; `actions` is kept for an old character file.
-  const actions = patch.tools ?? patch.actions ?? base.actions;
+  // Presence, not truthiness: `tools: null` is the page removing an override,
+  // and a stale `actions` list beside it must not answer in its place. Null
+  // still inherits the template, the way an absent key does.
+  const actions = (patch.tools !== undefined ? patch.tools : patch.actions) ?? base.actions;
   // A patch is config a person typed, so it is not trusted to have the right
   // shape: a malformed extra list would spread a string one letter at a time.
   // `constraints` is the old replacement semantics; only `extraConstraints`
@@ -576,7 +600,10 @@ export function resolveBody(id, patch = {}) {
     channels: [...(base.channels ?? [])],
     ways: structuredClone(base.ways),
     actions: structuredClone(actions),
-    constraints,
+    // A replacement list is the caller's, so it is copied like everything else:
+    // a resolved body must not alias the patch (or the config object) it came
+    // from. A malformed non-list is passed through for `bodyProblem` to refuse.
+    constraints: Array.isArray(constraints) ? structuredClone(constraints) : constraints,
     // An explicit `triggers` in the patch stays explicit even when empty: an
     // absent key means "inherit the template's", so a deleted shake would come
     // back on the next load.
@@ -606,6 +633,22 @@ const NAME = /^[a-z][a-z0-9_]*$/;
  */
 export function defaultReply(id) {
   return id === 'pet' ? 'clips' : 'tts';
+}
+
+/**
+ * The preset persona for a body and the reply the character actually uses.
+ * Most combinations read today's seed unchanged; the two built-ins whose seed
+ * contradicts the reply get a short variant. An empty character persona is the
+ * only caller that should read this — a persona a person wrote wins, whatever
+ * the reply. A body id with no preset seed returns undefined.
+ * @param {string} id a template id, or a plugin body's id
+ * @param {'tts' | 'clips'} [reply]
+ * @returns {string | undefined}
+ */
+export function presetPersona(id, reply = defaultReply(id)) {
+  if (id === 'pet' && reply === 'tts') return `${DEFAULT_PERSONA}\n\n${BODY_PET_SPOKEN}`;
+  if (id === 'tarot' && reply === 'clips') return `${DEFAULT_PERSONA}\n\n${BODY_TAROT_SILENT}`;
+  return /** @type {Record<string, string | undefined>} */ (PRESET_PERSONA)[id];
 }
 
 /**
