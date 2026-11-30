@@ -125,6 +125,43 @@ describe('Display editor', () => {
     });
   });
 
+  it('types a multi-digit limit as a draft instead of clamping each keystroke', () => {
+    // Typing "24" over "40": the first "2" is below the floor and must not be
+    // turned into 10, or the second keystroke would make it "104".
+    stubBrain();
+    const d = detail('pet');
+    d.config.body.display = { anims: 'pet', caption: { lines: 2, maxChars: 40 } };
+    const update = vi.fn();
+    render(<BodyTab detail={d} update={update} />);
+    const input = screen.getByLabelText(/characters per line/i);
+
+    fireEvent.change(input, { target: { value: '2' } });
+    expect(update).not.toHaveBeenCalled();
+    expect(input).toHaveValue(2);
+
+    fireEvent.change(input, { target: { value: '24' } });
+    expect(update).toHaveBeenCalledWith({
+      config: { body: { display: { caption: { lines: 2, maxChars: 24 } } } },
+    });
+  });
+
+  it('clamps a draft on blur and writes only the committed value', () => {
+    stubBrain();
+    const d = detail('pet');
+    d.config.body.display = { anims: 'pet', caption: { lines: 2, maxChars: 40 } };
+    const update = vi.fn();
+    render(<BodyTab detail={d} update={update} />);
+    const lines = screen.getByLabelText(/^lines$/i);
+
+    fireEvent.change(lines, { target: { value: '9' } });
+    expect(update).not.toHaveBeenCalled();
+    fireEvent.blur(lines);
+    expect(lines).toHaveValue(4);
+    expect(update).toHaveBeenCalledWith({
+      config: { body: { display: { caption: { lines: 4, maxChars: 40 } } } },
+    });
+  });
+
   it('previews with the current text, limits and size, and shows the bytes', async () => {
     const calls = stubBrain();
     render(<BodyTab detail={detail('pet')} update={vi.fn()} />);

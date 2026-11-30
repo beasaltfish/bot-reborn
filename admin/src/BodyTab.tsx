@@ -461,7 +461,7 @@ export function BodyTab({ detail, update }: { detail: Detail; update(p: Patch): 
         <DisplayEditor
           key={`display-${chosen}`}
           display={effective.display}
-          hasScreen={effective.capabilities.includes('show') || effective.channels.includes('screen')}
+          hasScreen={effective.capabilities.includes('show') && effective.channels.includes('screen')}
           update={update}
         />
         {/* The bench half, made editable: a pin number and the examples the
