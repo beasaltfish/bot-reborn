@@ -1,8 +1,8 @@
 // The five bodies, as templates a person can copy, edit and keep. A template
 // says how you get it (the bill of materials), what it can do (capabilities),
-// and what the model may call (actions, each a name plus a program of verbs);
-// it also carries the words the model reads, so a copy of a body is a copy of
-// its prompt as well.
+// what the model may call (actions, each a name plus a program of verbs), and
+// the facts the model must keep (constraints). Who it is and how its reply is
+// carried belong to the character (`core/persona.js`, `core/config.js`).
 //
 // "Body" used to mean three things at once — who is running the firmware, what
 // the thing can do, and how it moves. Only the middle one is a decision a
@@ -10,10 +10,10 @@
 // it looks like a car and drives nothing, and the difference is in how the
 // brain carries the actions out, not in what the body can do.
 //
-// The action text (`say` / `rules`) and `prompts.*` below are today's
-// `TOOLS` descriptions, `RULES_*` and `BODY_*` strings from `core/brain.js`,
-// character for character. A prompt that is paraphrased is a prompt that
-// changed, and Task 5's golden file is the evidence it did not.
+// The action text (`say` / `rules`), the constraints and the preset personas
+// below are today's `TOOLS` descriptions, `RULES_*` and `BODY_*` strings from
+// `core/brain.js`, character for character. A prompt that is paraphrased is a
+// prompt that changed, and the golden file is the evidence it did not.
 
 import { MIN_DURATION_MS } from './motion.js';
 import { VERBS, DRIVE_VALUES, STEER_VALUES } from './verbs.js';
@@ -21,9 +21,11 @@ import { actionProblem } from './actions.js';
 import { behaviorsProblem } from './behaviors.js';
 import { POSES } from './poses.js';
 import { SOUNDS } from './audio/sfx.js';
+import { DEFAULT_PERSONA } from './persona.js';
 
 /** @typedef {'hear' | 'speak' | 'show' | 'move'} Capability */
 /** @typedef {'toy' | 'pet' | 'tarot' | 'dry-run' | 'none'} BodyId */
+/** @typedef {'audio-in' | 'audio-out' | 'screen'} Channel */
 /** @typedef {{ en: string, zh: string }} Text */
 /**
  * One part a way asks for. `optional` is the wand: the screen is what a draw
@@ -59,10 +61,15 @@ import { SOUNDS } from './audio/sfx.js';
  * }} Action
  */
 /**
- * The words only this body says. `voice` is who it is — for a body that cannot
- * move, that is also where "you cannot move" is said; `rules` are the rules the
- * body and its actions depend on, joined in this order.
- * @typedef {{ voice: string, rules: string[] }} Prompts
+ * What the screen draws: `anims` names a render source, `caption` is the
+ * optional text layer and its two limits.
+ * @typedef {{ anims?: string, caption?: { lines: number, maxChars: number } }} Display
+ */
+/**
+ * The old prompt pair. A body no longer carries it; `core/config.js` reads it
+ * from an old character file and normalizes it into a persona and constraints.
+ * It stays in `BodyPatch` so the migration layer type checks until it lands.
+ * @typedef {{ voice: string, rules: string[] }} LegacyPrompts
  */
 /**
  * A body also carries what a person reads and what the bench draws: `wiring` is
@@ -73,11 +80,13 @@ import { SOUNDS } from './audio/sfx.js';
  *   template?: string,
  *   label: Text,
  *   hidden?: true,
- *   reply: 'tts' | 'clips',
+ *   channels: Channel[],
  *   ways: Way[],
  *   capabilities: Capability[],
  *   actions: Action[],
  *   fixedTools: string[],
+ *   constraints: string[],
+ *   display?: Display,
  *   commands?: import('./io-program.js').Command[],
  *   resources?: import('./io-program.js').Resource[],
  *   behaviors?: import('./behaviors.js').Behavior[],
@@ -87,8 +96,6 @@ import { SOUNDS } from './audio/sfx.js';
  *   triggers?: Trigger[],
  *   wiring?: { parts?: { id: string, part: string, at?: { x: number, z: number }, rot?: number, seated?: boolean }[], links: { a: string, b: string, why?: string }[] },
  *   note?: Text,
- *   prompts: Prompts,
- *   firmware: string | null,
  *   preview: string,
  * }} Body
  */
@@ -98,17 +105,28 @@ import { SOUNDS } from './audio/sfx.js';
  * the admin removes an override: a PATCH merges and cannot drop a key, so it
  * sends null, which reads exactly as absent here and is dropped on the next
  * load by `core/config.js`.
+ *
+ * `constraints` is the old replacement semantics (one body's rules replacing
+ * the preset's); `extraConstraints` is the character's own list, appended to
+ * the body's and never able to delete a hardware fact.
  * @typedef {{
  *   template?: string,
  *   label?: Text,
- *   prompts?: Partial<Prompts>,
+ *   tools?: Action[] | null,
  *   actions?: Action[] | null,
+ *   constraints?: string[] | null,
+ *   extraConstraints?: string[] | null,
+ *   display?: Display | null,
  *   triggers?: Trigger[] | null,
+ *   prompts?: Partial<LegacyPrompts>,
  * }} BodyPatch
  */
 
 /** The four fine-grained abilities a body can have, in the order the admin shows them. */
 export const CAPABILITIES = /** @type {const} */ (['hear', 'speak', 'show', 'move']);
+
+/** The three channels a body can declare, in the order the admin shows them. */
+export const CHANNELS = /** @type {const} */ (['audio-in', 'audio-out', 'screen']);
 
 /** The three ways a person gets a body. */
 const SOURCES = /** @type {Source[]} */ (['board', 'phone', 'none']);
@@ -118,13 +136,6 @@ const TRIGGER_ON = /** @type {readonly string[]} */ (['shake', 'button']);
 
 /** Every part a way may ask for. A typo here would render as a blank chip. */
 const NEEDS = ['board', 'mic', 'amp', 'toy', 'ftdi', 'screen', 'wand', 'phone'];
-
-/**
- * The artifact a board is flashed with, from firmware/release/. One firmware
- * for every board body: what differs between a car, a pet and a tarot reader
- * is what the brain sends it, not what the board runs.
- */
-export const BODY_FIRMWARE = 'body.bin';
 
 /**
  * The tools that are not actions and are offered with the bodies that answer
@@ -173,10 +184,18 @@ const RULES_STILL = `- If the user asks you to move, tell them in your own way t
 - If the user is chatting or asking a question, answer.
 - If the user repeats the same thing, do not repeat your answer — change it.`;
 
-const RULES_SPOKEN = `- Reply in the same language the user spoke. This instruction is written in
+/**
+ * The "tts" half of a reply: the paragraph a body with a voice is given. The
+ * brain keeps this as the rule for a reply that is not the body's default, so
+ * a pet switched to tts reads the same words a toy does.
+ */
+export const RULES_SPOKEN = `- Reply in the same language the user spoke. This instruction is written in
   English; that is not a reason to answer in English.
 - Your reply is read aloud. Use plain spoken language — no markdown, no lists,
   no code blocks, no parenthetical asides.`;
+
+/** The "clips" half of a reply: a body that answers in sounds writes nothing. */
+export const RULE_NO_WORDS = '- Never write words. Nobody will hear them.';
 
 const BODY_PET = `You are a golden retriever living on a small screen. You cannot talk: you
 bark, yip, whimper and growl. You can sit, shake a paw, spin round once, stand up, and lie down.`;
@@ -187,7 +206,7 @@ const RULES_PET = `- When someone tells you to sit, shake, spin, stand up, or li
 - Everything else is yours to answer the way a dog would: a sound, a pose, or
   both. A greeting may get a yip and a wagging spin; a telling-off may get a
   whimper and a sit.
-- Never write words. Nobody will hear them.`;
+${RULE_NO_WORDS}`;
 
 const BODY_TAROT = `You are a tarot reader who lives on a small screen. When a card is drawn it
 appears on the screen in front of the person, and what you say is read aloud to them.`;
@@ -204,6 +223,20 @@ const RULES_TAROT = `- To draw a card, call \`draw_card\`. It gives you the card
 
 /** The last line of the wheels prompt: a default, and the word for "a little". */
 const RULE_DURATION = `- duration_ms: default 600; use ${MIN_DURATION_MS} for "just a little".`;
+
+/**
+ * The persona a preset starts from: today's default creature, then the voice
+ * the body used to carry in `prompts.voice`. A character with an empty persona
+ * therefore reads exactly today's prompt.
+ * @type {Record<'none' | 'pet' | 'tarot' | 'toy' | 'dry-run', string>}
+ */
+export const PRESET_PERSONA = {
+  none: `${DEFAULT_PERSONA}\n\n${BODY_STILL}`,
+  pet: `${DEFAULT_PERSONA}\n\n${BODY_PET}`,
+  tarot: `${DEFAULT_PERSONA}\n\n${BODY_TAROT}`,
+  toy: `${DEFAULT_PERSONA}\n\n${BODY_WHEELS}`,
+  'dry-run': `${DEFAULT_PERSONA}\n\n${BODY_WHEELS}`,
+};
 
 // --- The actions ------------------------------------------------------------
 //
@@ -305,55 +338,47 @@ const ACTIONS = {
  * Order is the admin's, simplest first: the voice you already have, the two
  * that need a board and a screen, and last the one that also needs a toy car
  * to take apart. The bench-only dry run sits beside them but is hidden unless
- * asked. Named so that a `switch` never needs the id: `reply` says whether
- * the answer is spoken, `triggers` say what a shake does.
+ * asked. Named so that a `switch` never needs the id: `channels` say what the
+ * board carries, `constraints` what it cannot do, `triggers` what a shake does.
  * @type {Record<BodyId, Body>}
  */
 export const TEMPLATES = {
   none: {
     id: 'none',
     label: { en: 'Voice only', zh: '只有声音' },
-    reply: 'tts',
     // Not "the phone body": a board with a microphone and an amp is the same
     // thing, and it drives nothing. What it shows is not promised either — a
     // phone has a face, a bare board has no screen.
     ways: [{ source: 'board', needs: [{ part: 'board' }, { part: 'mic' }, { part: 'amp' }] }],
     capabilities: ['hear', 'speak'],
+    channels: ['audio-in', 'audio-out'],
     fixedTools: CONFIG_TOOLS,
     // Speech is the whole answer: a talking board has no use for a dog's
     // repertoire, and an action the model can call on every turn becomes a
     // bark before every sentence.
     actions: [],
-    prompts: {
-      voice: BODY_STILL,
-      rules: [RULES_STILL, RULES_SPOKEN],
-    },
-    firmware: BODY_FIRMWARE,
+    constraints: [RULES_STILL, RULES_SPOKEN],
     preview: 'voice',
   },
   pet: {
     id: 'pet',
     label: { en: 'Pet on a screen', zh: '屏幕宠物' },
-    reply: 'clips',
     ways: [{
       source: 'board',
       needs: [{ part: 'board' }, { part: 'mic' }, { part: 'amp' }, { part: 'screen' }],
     }],
     capabilities: ['hear', 'speak', 'show'],
+    channels: ['audio-in', 'audio-out', 'screen'],
     // A pet answers in clips, not words: there is no reply language to set.
     fixedTools: [],
     actions: [ACTIONS.pose, ACTIONS.play_sound],
-    prompts: {
-      voice: BODY_PET,
-      rules: [RULES_PET],
-    },
-    firmware: BODY_FIRMWARE,
+    constraints: [RULES_PET],
+    display: { anims: 'pet' },
     preview: 'pet',
   },
   tarot: {
     id: 'tarot',
     label: { en: 'Tarot reader', zh: '塔罗牌' },
-    reply: 'tts',
     // The wand is a trigger, not a capability: a draw needs a screen, and a
     // shake is an optional way to ask for one without speaking.
     ways: [{
@@ -367,43 +392,36 @@ export const TEMPLATES = {
       ],
     }],
     capabilities: ['hear', 'speak', 'show'],
+    channels: ['audio-in', 'audio-out', 'screen'],
     // The tarot reader's language is the persona's business (as it was before
     // bodies were data); the one tool is the card.
     fixedTools: [],
     actions: [ACTIONS.draw_card],
     triggers: [{ on: 'shake', action: 'draw_card' }],
-    prompts: {
-      voice: BODY_TAROT,
-      rules: [RULES_TAROT],
-    },
-    firmware: BODY_FIRMWARE,
+    constraints: [RULES_TAROT],
+    display: { anims: 'tarot' },
     preview: 'tarot',
   },
   'dry-run': {
     id: 'dry-run',
     label: { en: 'Dry run', zh: '演练' },
     hidden: true,
-    reply: 'tts',
     ways: [{ source: 'none', needs: [] }],
     // No screen in its parts and no `pose` in its actions: what it cannot draw
     // is not promised.
     capabilities: ['hear', 'speak', 'move'],
+    channels: ['audio-in', 'audio-out'],
     // A dry run is the toy as far as the model can tell: what is being tested
     // is the real prompt, so it carries the toy's own actions.
     fixedTools: CONFIG_TOOLS,
     actions: [ACTIONS.move, ACTIONS.cruise, ACTIONS.stop, ACTIONS.play_sound],
-    prompts: {
-      voice: BODY_WHEELS,
-      rules: [RULES_WHEELS, RULES_SPOKEN, RULE_DURATION],
-    },
-    firmware: null,
+    constraints: [RULES_WHEELS, RULES_SPOKEN, RULE_DURATION],
     preview: 'toy',
   },
   toy: {
     id: 'toy',
     // Not "Car": what you own is a cheap toy whose motors you tapped.
     label: { en: 'Toy on wheels', zh: '会动的玩具' },
-    reply: 'tts',
     // A board brings the ears and the voice; the toy brings the motors and the
     // chassis. A phone brings its own mic and speaker, and needs the USB board
     // to tap the toy's four motor inputs.
@@ -412,13 +430,10 @@ export const TEMPLATES = {
       needs: [{ part: 'toy' }, { part: 'board' }, { part: 'mic' }, { part: 'amp' }],
     }],
     capabilities: ['hear', 'speak', 'move'],
+    channels: ['audio-in', 'audio-out'],
     fixedTools: CONFIG_TOOLS,
     actions: [ACTIONS.move, ACTIONS.cruise, ACTIONS.stop, ACTIONS.play_sound],
-    prompts: {
-      voice: BODY_WHEELS,
-      rules: [RULES_WHEELS, RULES_SPOKEN, RULE_DURATION],
-    },
-    firmware: BODY_FIRMWARE,
+    constraints: [RULES_WHEELS, RULES_SPOKEN, RULE_DURATION],
     preview: 'toy',
   },
 };
@@ -486,12 +501,14 @@ export function bodyById(id) {
 
 /**
  * A body from what the config says. `patch` is the rest of `config.body`: a
- * template to follow, a label, prompts or actions of one's own.
+ * template to follow, a label, tools or actions of one's own, extra
+ * constraints, and a display of its own.
  *
- * The rule is the one the admin teaches: a body with `actions` is the person's
- * own, whatever it is called; a body without them follows `template ?? id`,
- * and an id with neither falls back to `none` rather than throwing. Everything
- * is copied, so editing a resolved body never edits a template.
+ * The rule is the one the admin teaches: a body with `tools` (or an old
+ * `actions`) is the person's own, whatever it is called; a body without them
+ * follows `template ?? id`, and an id with neither falls back to `none` rather
+ * than throwing. Everything is copied, so editing a resolved body never edits
+ * a template.
  * @param {string} id
  * @param {BodyPatch} [patch]
  * @returns {Body}
@@ -500,13 +517,18 @@ export function resolveBody(id, patch = {}) {
   const wanted = patch.template ?? id;
   const base = bodyById(wanted) ?? TEMPLATES.none;
 
-  const actions = patch.actions ?? base.actions;
-  const promptSource = patch.prompts ? { ...base.prompts, ...patch.prompts } : base.prompts;
-  // A patch is config a person typed, so neither of these is trusted to have
-  // the right shape: `rules: 'one paragraph'` must reach `bodyProblem` whole
-  // (spread, it would be one rule per letter and pass), and `triggers: 'shake'`
-  // must resolve to no triggers rather than throw out of `filter`.
-  const rules = /** @type {any} */ (promptSource.rules);
+  // `tools` is the config key; `actions` is kept for an old character file.
+  const actions = patch.tools ?? patch.actions ?? base.actions;
+  // A patch is config a person typed, so it is not trusted to have the right
+  // shape: a malformed extra list would spread a string one letter at a time.
+  // `constraints` is the old replacement semantics; only `extraConstraints`
+  // appends, and it can never delete a fact the body declares.
+  const constraints = Array.isArray(patch.constraints)
+    ? [...patch.constraints]
+    : [
+      ...(base.constraints ?? []),
+      ...(Array.isArray(patch.extraConstraints) ? patch.extraConstraints : []),
+    ];
   const rawTriggers = /** @type {any} */ (patch.triggers ?? base.triggers ?? []);
   const triggerSource = Array.isArray(rawTriggers) ? rawTriggers : [];
   const actionNames = new Set(actions.map((a) => a.name));
@@ -515,9 +537,15 @@ export function resolveBody(id, patch = {}) {
   // would keep a trigger nothing can satisfy and no way to remove it;
   // `bodyProblem` stays strict for bodies written by hand.
   const triggers = triggerSource.filter((t) => actionNames.has(t.action));
+  const display = patch.display ?? base.display;
 
   const copy = structuredClone(base);
   delete copy.triggers;
+  // Fields from the old shape: a plugin body loaded before the manifest
+  // migration may still carry them, and a resolved body must not.
+  delete copy.prompts;
+  delete copy.reply;
+  delete copy.firmware;
 
   return {
     ...copy,
@@ -525,12 +553,11 @@ export function resolveBody(id, patch = {}) {
     template: base.id,
     label: structuredClone(patch.label ?? base.label),
     capabilities: [...base.capabilities],
+    channels: [...(base.channels ?? [])],
     ways: structuredClone(base.ways),
     actions: structuredClone(actions),
-    prompts: {
-      voice: promptSource.voice,
-      rules: Array.isArray(rules) ? [...rules] : rules,
-    },
+    constraints,
+    ...(display === undefined ? {} : { display: structuredClone(display) }),
     // An explicit `triggers` in the patch stays explicit even when empty: an
     // absent key means "inherit the template's", so a deleted shake would come
     // back on the next load.
@@ -552,23 +579,75 @@ export function labelOf(body, lang) {
 const NAME = /^[a-z][a-z0-9_]*$/;
 
 /**
- * One sentence saying what is wrong with a body, or null. Run by the tests and
- * by anyone writing a body: the failure to avoid is a card that promises a
- * face the firmware never shows, or an action the body then refuses to carry
- * out, and hand-written data is exactly where that slips through.
- *
- * Takes any body, not a `Body`: it is handed the one somebody just wrote,
- * before its shape can be trusted.
+ * How a body's reply is carried when the character has no preference: a pet
+ * barks, everything else speaks. This is the preset default, not the body's
+ * field — the character owns `reply` (spec §5.3).
+ * @param {string} id a template id, or a plugin body's id
+ * @returns {'tts' | 'clips'}
+ */
+export function defaultReply(id) {
+  return id === 'pet' ? 'clips' : 'tts';
+}
+
+/**
+ * Why a character's reply mode cannot go with this body, or null. `tts` reads
+ * the answer aloud, so the body must be able to speak; `clips` only makes
+ * sounds, which any body can do (or not) without a voice.
+ * @param {unknown} reply
+ * @param {Body} body
+ * @returns {string | null}
+ */
+export function replyProblem(reply, body) {
+  const row = /** @type {Body} */ (body);
+  const id = row?.id ?? 'this body';
+  if (reply !== 'tts' && reply !== 'clips') return `${id}: reply is neither "tts" nor "clips"`;
+  if (reply === 'tts' && !(Array.isArray(row?.capabilities) && row.capabilities.includes('speak'))) {
+    return `${id}: reply "tts" needs the speak capability`;
+  }
+  return null;
+}
+
+/**
+ * One sentence saying what is wrong with what the body is made of: abilities,
+ * ways to get it, channels and the facts it must keep. Takes any body, not a
+ * `Body`: it is handed the one somebody just wrote, before its shape can be
+ * trusted.
  * @param {any} body
  * @returns {string | null}
  */
-export function bodyProblem(body) {
+export function hardwareProblem(body) {
   const row = /** @type {Body} */ (body);
   const id = row?.id ?? 'this body';
   if (!Array.isArray(row?.capabilities)) return `${id}: no capabilities list`;
   for (const capability of row.capabilities) {
     if (!CAPABILITIES.includes(capability)) return `${id}: unknown capability ${capability}`;
   }
+  if (!Array.isArray(row?.channels)) return `${id}: no channels list`;
+  for (const channel of row.channels) {
+    if (!CHANNELS.includes(channel)) return `${id}: unknown channel ${channel}`;
+  }
+  // Constraints are the body's hard facts. A bare string here would reach the
+  // prompt one letter at a time, which reads as a body that says nothing.
+  if (!Array.isArray(row?.constraints) || row.constraints.some((line) => typeof line !== 'string')) {
+    return `${id}: constraints is not a list of strings`;
+  }
+  if (!Array.isArray(row?.ways) || row.ways.length === 0) return `${id}: no way to get it`;
+  for (const w of row.ways) {
+    if (!SOURCES.includes(w.source)) return `${id}: unknown source ${w.source}`;
+    for (const n of w.needs ?? []) if (!NEEDS.includes(n?.part)) return `${id}: unknown part ${n?.part}`;
+  }
+  return null;
+}
+
+/**
+ * One sentence saying what is wrong with the tools: their names, arguments,
+ * programs, triggers, and the local behaviors that call them. Takes any body.
+ * @param {any} body
+ * @returns {string | null}
+ */
+export function toolsProblem(body) {
+  const row = /** @type {Body} */ (body);
+  const id = row?.id ?? 'this body';
   if (!Array.isArray(row?.actions)) return `${id}: no actions list`;
 
   // Local behaviors are part of the body contract; validate them here so a
@@ -581,8 +660,6 @@ export function bodyProblem(body) {
 
   /** @type {Set<string>} */
   const names = new Set();
-  /** @type {Set<string>} */
-  const verbs = new Set();
   for (const action of row.actions) {
     const name = action?.name;
     if (typeof name !== 'string' || !NAME.test(name)) return `${id}: "${name}" is not an action name`;
@@ -604,24 +681,13 @@ export function bodyProblem(body) {
     });
     if (bad) return `${id}: ${bad}`;
 
-    const steps = Array.isArray(action.run) ? action.run : [];
-    for (const step of steps) {
-      // A command step runs ops, not a verb: `io-program.js` already judged it.
-      // A line carrying both is refused by `actionProblem`; it is a command
-      // here too, because that is how `expand` reads it.
-      if (typeof step?.command === 'string') continue;
-      if (typeof step?.verb !== 'string') continue;
-      const verb = /** @type {Record<string, import('./verbs.js').Verb | undefined>} */ (VERBS)[step.verb];
-      if (!verb) continue; // actionProblem has already said so
-      verbs.add(step.verb);
-      if (!row.capabilities.includes(verb.needs)) return `${id}: ${name} needs ${verb.needs}`;
-    }
     // A result comes from the hardware: a `draw` that resolves a card, or a
     // command whose last op is a read. Everything else — two steps, a move, a
     // command that returns nothing — has no value to hand back, and `returns`
     // on it would promise the model something that never arrives. And the
     // reverse: a `draw` or a returning command in an action that does not say
     // `returns` is silently dropped, which the author never sees.
+    const steps = Array.isArray(action.run) ? action.run : [];
     const commands = Array.isArray(row.commands) ? row.commands : [];
     const only = steps.length === 1 ? steps[0] : null;
     const returningCommand = typeof only?.command === 'string'
@@ -641,36 +707,125 @@ export function bodyProblem(body) {
     }
   }
 
-  // One screen, one surface: a pet's animator and a tarot reader's would fight
-  // over the same display.
-  if (verbs.has('pose') && verbs.has('draw')) return `${id}: a body cannot both pose and draw — one screen, one surface`;
-
-  // The words are data too, and Task 5 assembles the prompt straight from
-  // them: a missing voice or a bare string where the rules belong would reach
-  // the model as an empty prompt instead of a refusal here.
-  if (row.reply !== 'tts' && row.reply !== 'clips') return `${id}: reply is neither "tts" nor "clips"`;
-  const voice = row.prompts?.voice;
-  if (typeof voice !== 'string' || voice.trim() === '') return `${id}: no voice prompt`;
-  const rules = row.prompts?.rules;
-  if (!Array.isArray(rules) || rules.some((rule) => typeof rule !== 'string')) {
-    return `${id}: prompts.rules is not a list of strings`;
-  }
-
   for (const trig of Array.isArray(row.triggers) ? row.triggers : []) {
     if (!TRIGGER_ON.includes(trig?.on)) {
       return `${id}: "${trig?.on}" is not a trigger — a trigger is "shake" or "button"`;
     }
     if (!names.has(trig.action)) return `${id}: a ${trig.on} trigger names ${trig.action}, which the body does not have`;
   }
+  return null;
+}
 
-  if (!Array.isArray(row.ways) || row.ways.length === 0) return `${id}: no way to get it`;
-  for (const w of row.ways) {
-    if (!SOURCES.includes(w.source)) return `${id}: unknown source ${w.source}`;
-    for (const n of w.needs ?? []) if (!NEEDS.includes(n?.part)) return `${id}: unknown part ${n?.part}`;
+/**
+ * One sentence saying what is wrong with what the screen draws, or null. A
+ * body without a `screen` channel has nowhere to put a display; a caption is
+ * two positive limits, because a zero-line or zero-character layer can never
+ * be drawn.
+ * @param {any} body
+ * @returns {string | null}
+ */
+export function displayProblem(body) {
+  const row = /** @type {Body} */ (body);
+  const id = row?.id ?? 'this body';
+  if (row?.display === undefined || row.display === null) return null;
+  const display = row.display;
+  if (typeof display !== 'object' || Array.isArray(display)) return `${id}: display is not an object`;
+  if (!Array.isArray(row.channels) || !row.channels.includes('screen')) {
+    return `${id}: a display needs a screen channel`;
   }
-  const board = row.ways.some((w) => w.source === 'board');
-  if (board && !row.firmware) return `${id}: a board body needs firmware`;
-  if (!board && row.firmware !== null) return `${id}: only a board body has firmware`;
-  if (!row.preview) return `${id}: no preview`;
+  if (display.anims !== undefined && (typeof display.anims !== 'string' || display.anims.trim() === '')) {
+    return `${id}: display.anims is not a name`;
+  }
+  if (display.caption !== undefined) {
+    const caption = display.caption;
+    if (!caption || typeof caption !== 'object' || Array.isArray(caption)) {
+      return `${id}: display.caption is not an object`;
+    }
+    for (const key of /** @type {const} */ (['lines', 'maxChars'])) {
+      if (!Number.isInteger(caption[key]) || caption[key] < 1) {
+        return `${id}: display.caption.${key} must be a positive integer`;
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * One sentence saying what the tools, the hardware and the screen disagree
+ * about: an action needing an ability or a channel the body does not declare,
+ * a screen claimed by both a pet and a tarot reader, or a display on a body
+ * that cannot show one.
+ * @param {any} body
+ * @returns {string | null}
+ */
+export function crossProblem(body) {
+  const row = /** @type {Body} */ (body);
+  const id = row?.id ?? 'this body';
+  const actions = Array.isArray(row?.actions) ? row.actions : [];
+  const capabilities = Array.isArray(row?.capabilities) ? row.capabilities : [];
+  const channels = Array.isArray(row?.channels) ? row.channels : [];
+
+  /** @type {Set<string>} */
+  const verbs = new Set();
+  for (const action of actions) {
+    const steps = Array.isArray(action?.run) ? action.run : [];
+    for (const step of steps) {
+      // A command step runs ops, not a verb: `io-program.js` already judged it.
+      // A line carrying both is refused by `actionProblem`; it is a command
+      // here too, because that is how `expand` reads it.
+      if (typeof step?.command === 'string') continue;
+      if (typeof step?.verb !== 'string') continue;
+      const verb = /** @type {Record<string, import('./verbs.js').Verb | undefined>} */ (VERBS)[step.verb];
+      if (!verb) continue; // actionProblem has already said so
+      verbs.add(step.verb);
+      if (!capabilities.includes(verb.needs)) return `${id}: ${action.name} needs ${verb.needs}`;
+    }
+  }
+
+  // One screen, one surface: a pet's animator and a tarot reader's would fight
+  // over the same display.
+  if (verbs.has('pose') && verbs.has('draw')) {
+    return `${id}: a body cannot both pose and draw — one screen, one surface`;
+  }
+
+  if (row?.display !== undefined && row.display !== null && !capabilities.includes('show')) {
+    return `${id}: a display needs the show capability and a screen channel`;
+  }
+
+  // A capability is a promise the board must keep: the ears need an audio-in,
+  // the voice an audio-out, the face a screen. `move` is carried by the
+  // motors, which are not a channel of the brain.
+  /** @type {[Capability, Channel][]} */
+  const channelOf = [['hear', 'audio-in'], ['speak', 'audio-out'], ['show', 'screen']];
+  for (const [capability, channel] of channelOf) {
+    if (capabilities.includes(capability) && !channels.includes(channel)) {
+      return `${id}: ${capability} needs the ${channel} channel`;
+    }
+  }
+  return null;
+}
+
+/**
+ * One sentence saying what is wrong with a body, or null. Four checks in the
+ * order a person reads a body: what it is, what it can call, what it shows,
+ * and whether those agree. Run by the tests and by anyone writing a body: the
+ * failure to avoid is a card that promises a face the hardware never shows, or
+ * an action the body then refuses to carry out, and hand-written data is
+ * exactly where that slips through.
+ *
+ * Takes any body, not a `Body`: it is handed the one somebody just wrote,
+ * before its shape can be trusted.
+ * @param {any} body
+ * @returns {string | null}
+ */
+export function bodyProblem(body) {
+  const row = /** @type {Body} */ (body);
+  const id = row?.id ?? 'this body';
+  const problem = hardwareProblem(row)
+    ?? toolsProblem(row)
+    ?? displayProblem(row)
+    ?? crossProblem(row);
+  if (problem) return problem;
+  if (!row?.preview) return `${id}: no preview`;
   return null;
 }

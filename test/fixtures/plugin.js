@@ -2,7 +2,7 @@
 // loader builds around it. Shared by the loader and body tests so both are
 // talking about the same manifest.
 
-import { BODY_FIRMWARE, TEMPLATES } from '../../core/bodies.js';
+import { TEMPLATES } from '../../core/bodies.js';
 
 /** @type {import('../../core/io-program.js').Command} */
 export const pointCommand = {
@@ -69,15 +69,14 @@ export function pluginBody({ id, commands = [], resources = pointResources }) {
   return {
     id,
     label: { en: id, zh: id },
-    reply: 'tts',
     ways: [{ source: 'board', needs: [{ part: 'board' }, { part: 'mic' }, { part: 'amp' }] }],
     capabilities: ['hear', 'speak'],
+    channels: ['audio-in', 'audio-out'],
     actions: [],
+    constraints: structuredClone(TEMPLATES.none.constraints),
     fixedTools: ['set_reply_language'],
     commands,
     resources: structuredClone(resources),
-    prompts: structuredClone(TEMPLATES.none.prompts),
-    firmware: BODY_FIRMWARE,
     preview: 'voice',
   };
 }

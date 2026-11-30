@@ -1603,35 +1603,51 @@ test('the four prompts are what they were, word for word', () => {
   assert.equal(buildSystemPrompt({ replyLang: null, body: resolveBody('pet') }), GOLDEN.pet);
 });
 
-test('the prompt is the body\'s words, not a branch on its id', () => {
-  // A body with no wheels says so in its own voice; edit that voice and the
-  // prompt follows, because there is no longer a rule that knows the id.
+test('a pet switched to tts gains the spoken rule and the language tool', () => {
+  const prompt = buildSystemPrompt({ replyLang: 'zh', reply: 'tts', body: resolveBody('pet') });
+  assert.match(prompt, /read aloud/);
+  assert.match(prompt, /Always reply in Chinese/);
+  const tools = toolsOf({ ...resolveBody('pet'), fixedTools: ['set_reply_language'] }, 'tts');
+  assert.ok(tools.some((tool) => tool.function.name === 'set_reply_language'));
+  const silent = toolsOf({ ...resolveBody('pet'), fixedTools: ['set_reply_language'] }, 'clips');
+  assert.equal(silent.some((tool) => tool.function.name === 'set_reply_language'), false,
+    'a body that answers in clips has no reply language to set');
+});
+
+test('tarot still has no language tool', () => {
+  const tools = toolsOf(resolveBody('tarot'), 'tts');
+  assert.equal(tools.some((tool) => tool.function.name === 'set_reply_language'), false);
+});
+
+test('the prompt is the body\'s constraints, not a branch on its id', () => {
+  // The body no longer owns the voice (that is the preset persona); what it
+  // owns is the list of facts the model must not negotiate with.
   const body = resolveBody('none');
-  body.prompts.voice = 'No part of you moves, and today that is fine.';
-  const p = buildSystemPrompt({ replyLang: null, body });
+  body.constraints = ['No part of you moves, and today that is fine.'];
+  const p = buildSystemPrompt({ replyLang: null, persona: 'A bare board.', body });
   assert.match(p, /No part of you moves, and today that is fine\./);
   assert.ok(!p.includes('You cannot drive, turn, walk or go anywhere.'));
 });
 
-test('the rules are the body\'s list, in the order it keeps them', () => {
+test('the constraints are the body\'s list, in the order it keeps them', () => {
   const body = resolveBody('none');
-  const original = body.prompts.rules.join('\n');
-  body.prompts.rules = [...body.prompts.rules].reverse();
+  const original = body.constraints.join('\n');
+  body.constraints = [...body.constraints].reverse();
   const p = buildSystemPrompt({ replyLang: null, body });
-  assert.ok(p.includes(body.prompts.rules.join('\n')));
+  assert.ok(p.includes(body.constraints.join('\n')));
   assert.ok(!p.includes(original), 'the template order is not baked in');
 });
 
-test('the read-aloud paragraph is the body\'s data, not derived from reply', () => {
-  // Both bodies speak (`reply: 'tts'`), so a paragraph derived from `reply`
-  // would appear in both. It does not: only the body whose `prompts.rules`
-  // carry it gets it. That is why a body written from scratch can lack it.
-  const silent = resolveBody('none');
-  silent.prompts.rules = ['- Answer in one breath.'];
-  const p = buildSystemPrompt({ replyLang: null, body: silent });
-  assert.equal(silent.reply, 'tts');
-  assert.ok(!p.includes('read aloud'), 'no derived read-aloud paragraph');
-  assert.match(buildSystemPrompt({ replyLang: null, body: resolveBody('none') }), /Your reply is read aloud/);
+test('a body that already says its reply gets no second copy', () => {
+  // A preset carries today's reply words verbatim among its constraints, so
+  // the reply table must not repeat them; a body that does not say them gets
+  // them from `reply`.
+  const still = buildSystemPrompt({ replyLang: null, reply: 'tts', body: resolveBody('none') });
+  assert.equal(still, GOLDEN.still, 'the read-aloud paragraph is not duplicated');
+  const bare = resolveBody('none');
+  bare.constraints = ['- Answer in one breath.'];
+  const p = buildSystemPrompt({ replyLang: null, reply: 'tts', body: bare });
+  assert.match(p, /- Answer in one breath\.\n- Reply in the same language the user spoke\./, 'reply adds the rules the body lacks');
 });
 
 test('an action\'s rules follow the body\'s, in actions order', () => {
@@ -1644,7 +1660,7 @@ test('an action\'s rules follow the body\'s, in actions order', () => {
     { ...base, name: 'hum', rules: '- ACTION TWO' },
   ];
   const p = buildSystemPrompt({ replyLang: null, body });
-  assert.ok(p.includes(`${body.prompts.rules.join('\n')}\n- ACTION ONE\n- ACTION TWO`));
+  assert.ok(p.includes(`${body.constraints.join('\n')}\n- ACTION ONE\n- ACTION TWO`));
 });
 
 test('the driving prompt is the one it always was, word for word', () => {
@@ -1673,7 +1689,7 @@ test('a persona replaces who it is, and nothing the tools or the speaker need', 
   }
   const driving = buildSystemPrompt({ replyLang: null, persona, body: resolveBody('toy') });
   assert.match(driving, /MUST call a tool/);
-  assert.match(driving, /wheels instead of legs/);
+  assert.match(driving, /never invent a long duration/);
   assert.match(buildSystemPrompt({ replyLang: null, persona, body: resolveBody('none') }), /never pretend you moved/);
 });
 

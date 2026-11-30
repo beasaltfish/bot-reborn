@@ -6,7 +6,9 @@
 // browser and a provider can be swapped without touching it.
 
 import { t } from './strings.js';
-import { TEMPLATES, resolveBody } from './bodies.js';
+import {
+  TEMPLATES, resolveBody, defaultReply, PRESET_PERSONA, RULE_NO_WORDS, RULES_SPOKEN,
+} from './bodies.js';
 import { drawRandom, describeDraw } from './tarot.js';
 import { VERBS } from './verbs.js';
 import { expand, expectationOf, fitsSchema, withoutWalked } from './actions.js';
@@ -88,17 +90,23 @@ const FIXED_TOOLS = { set_reply_language: SET_REPLY_LANGUAGE };
  * The tools a body is offered: one per action it carries, in its own order,
  * described by the words the body wrote, then the fixed tools its template
  * names (`fixedTools`). No branch on an id: a body that cannot pose is a body
- * with no pose action, and a pet that answers in clips is a body with no
- * `set_reply_language`.
+ * with no pose action, and a tarot reader that does not offer
+ * `set_reply_language` is a body whose `fixedTools` is empty.
+ *
+ * The one thing `reply` decides is whether a reply-language tool is useful at
+ * all: a body that answers in clips never writes a word to be spoken, so the
+ * tool is withheld even when the body names it. `reply` defaults to the
+ * preset's own (`defaultReply`), so an old caller gets today's list.
  *
  * `set_reply_language` is a reserved name: a body action that claimed it is
  * skipped here rather than offered twice, so the fixed tool is never shadowed.
  * `bodyProblem` refuses such a body first, with the sentence a person can read;
  * this is the last-resort reservation for a file that skipped every check.
  * @param {import('./bodies.js').Body} body
+ * @param {'tts' | 'clips'} [reply]
  * @returns {Tool[]}
  */
-export function toolsOf(body) {
+export function toolsOf(body, reply = defaultReply(body.template ?? body.id)) {
   const tools = body.actions
     .filter((action) => action.name !== 'set_reply_language')
     .map((action) => ({
@@ -110,6 +118,7 @@ export function toolsOf(body) {
       },
     }));
   for (const name of body.fixedTools ?? []) {
+    if (name === 'set_reply_language' && reply !== 'tts') continue;
     const fixed = FIXED_TOOLS[name];
     if (fixed) tools.push(fixed);
   }
@@ -129,49 +138,85 @@ function returningToolsOf(body) {
 
 // --- System prompt (spec §6.8) ---------------------------------------------
 //
-// The prompt is assembled, not written. Who it is comes from the admin (or the
-// default below); what its body is and what it may call come from
-// `core/bodies.js` — `prompts.voice`, the ordered `prompts.rules`, and whatever
-// rules each action carries. Nothing here decides by id: a body that cannot
-// move says so in its own voice, and the rules stay data so a persona cannot
+// The prompt is assembled, not written. Who it is comes from the character
+// (`core/persona.js`, or the preset seed); what its body is and what it may
+// call come from `core/bodies.js` — `constraints`, and whatever rules each
+// action carries. The reply-derived paragraph comes from the character's
+// `reply`, not from the body. Nothing here decides by id: a body that cannot
+// move says so in a constraint, and the words stay data so a persona cannot
 // talk the model out of calling a tool.
 
-/** Who it is when the admin has written nothing; see `persona.js`. */
+/**
+ * The rules a reply mode adds. `tts` is today's `RULES_SPOKEN`; `clips` is the
+ * pet's last line. The strings live in `core/bodies.js` because the presets
+ * carry them verbatim among their constraints — the frozen prompt was written
+ * that way — and two copies would drift.
+ * @param {'tts' | 'clips'} reply
+ * @returns {string[]}
+ */
+function replyRules(reply) {
+  return reply === 'clips' ? [RULE_NO_WORDS] : [RULES_SPOKEN];
+}
 
 /**
- * Persona, then the body's voice, then its rules in the order the body keeps
- * them (each action's rules after those, in `actions` order), then the line the
- * speaker depends on. The language line belongs to a body that speaks: one that
- * answers in clips has no reply to put in a language, and a model reading such
- * a line would only learn to write one.
+ * The reply rules this body does not already say. A preset's constraints
+ * already carry the words for its own default reply, so appending them again
+ * would say the same thing twice; a character that switches reply (a pet to
+ * tts, a toy to clips) gets the words its body never had.
+ * @param {'tts' | 'clips'} reply
+ * @param {string[]} constraints
+ * @returns {string[]}
+ */
+function missingReplyRules(reply, constraints) {
+  const said = constraints.join('\n');
+  const covered = reply === 'clips'
+    ? said.includes(RULE_NO_WORDS)
+    : /read aloud/i.test(said);
+  return covered ? [] : replyRules(reply);
+}
+
+/**
+ * Persona, then the body's constraints, then the reply's rules, then each
+ * action's rules in `actions` order, then the language line. The language line
+ * belongs to a reply that speaks: one that answers in clips has no reply to
+ * put in a language, and a model reading such a line would only learn to write
+ * one.
+ *
+ * `personaBlock` is the admin's text (trimmed and cut), else the preset seed
+ * for the body's template, else the default creature. That is what makes an
+ * empty character persona read exactly as today's prompt.
  *
  * `body` is a resolved body (`resolveBody`), not an id. No body at all is the
  * toy, which is what this prompt was before a body became a setting.
  *
- * @param {{ replyLang: 'zh' | 'en' | null, persona?: string, body?: import('./bodies.js').Body }} cfg
+ * @param {{
+ *   replyLang: 'zh' | 'en' | null,
+ *   persona?: string,
+ *   reply?: 'tts' | 'clips',
+ *   body?: import('./bodies.js').Body,
+ * }} cfg
  * @returns {string}
  */
 export function buildSystemPrompt(cfg) {
   const body = cfg.body ?? resolveBody('toy');
-  const persona = cfg.persona?.trim().slice(0, MAX_PERSONA) || DEFAULT_PERSONA;
-  // The rules are data, taken whole and in the order the body keeps them; each
-  // action's rules follow, in `actions` order.
-  //
-  // Note what is NOT assembled here: the "your reply is read aloud" paragraph
-  // is one of the template's `prompts.rules` (RULES_SPOKEN), not a sentence
-  // derived from `body.reply`. It has to stay there because the frozen golden
-  // puts it between the driving rules and the `duration_ms` line. So a body
-  // written from scratch without it gets no such paragraph, and `reply` below
-  // decides only the language line — the one thing that cannot be data,
-  // because it depends on the user's recorded preference.
-  const rules = body.prompts.rules.slice();
+  const id = body.template ?? body.id;
+  const reply = cfg.reply ?? defaultReply(id);
+  const personaBlock = cfg.persona?.trim().slice(0, MAX_PERSONA)
+    || PRESET_PERSONA[id]
+    || DEFAULT_PERSONA;
+
+  const constraints = body.constraints ?? [];
+  const rules = [
+    ...constraints,
+    ...missingReplyRules(reply, constraints),
+  ];
   for (const action of body.actions) if (action.rules) rules.push(action.rules);
 
-  let prompt = [persona, body.prompts.voice, rules.join('\n')].join('\n\n');
+  let prompt = [personaBlock, rules.join('\n')].join('\n\n');
 
   // 1. A recorded language preference (spec §11.1). null = follow the user,
   //    which is the model's default behaviour, so inject nothing.
-  if (body.reply === 'tts' && cfg.replyLang) {
+  if (reply === 'tts' && cfg.replyLang) {
     prompt += `\nAlways reply in ${LANG_NAME[cfg.replyLang]}, `
             + 'regardless of which language the user speaks.';
   }
@@ -180,13 +225,21 @@ export function buildSystemPrompt(cfg) {
 }
 
 /** The default creature on wheels, as the tests read it. */
-export const SYSTEM_PROMPT = buildSystemPrompt({ replyLang: null, body: resolveBody('toy') });
+export const SYSTEM_PROMPT = buildSystemPrompt({
+  replyLang: null, reply: defaultReply('toy'), body: resolveBody('toy'),
+});
 /** The default creature with no body that moves (body motion spec §3, §4.1 ②). */
-export const SYSTEM_PROMPT_STILL = buildSystemPrompt({ replyLang: null, body: resolveBody('none') });
+export const SYSTEM_PROMPT_STILL = buildSystemPrompt({
+  replyLang: null, reply: defaultReply('none'), body: resolveBody('none'),
+});
 /** The tarot reader on a screen (tarot mode spec §7). */
-export const SYSTEM_PROMPT_TAROT = buildSystemPrompt({ replyLang: null, body: resolveBody('tarot') });
+export const SYSTEM_PROMPT_TAROT = buildSystemPrompt({
+  replyLang: null, reply: defaultReply('tarot'), body: resolveBody('tarot'),
+});
 /** The cartoon dog on a screen (pet screen spec §4.3). */
-export const SYSTEM_PROMPT_PET = buildSystemPrompt({ replyLang: null, body: resolveBody('pet') });
+export const SYSTEM_PROMPT_PET = buildSystemPrompt({
+  replyLang: null, reply: defaultReply('pet'), body: resolveBody('pet'),
+});
 
 // --- The validator (spec §6.6) ---------------------------------------------
 //
@@ -701,6 +754,7 @@ export class Brain {
    *   rng?: () => number,
    *   after?: (ms: number, fn: () => void) => () => void,
    *   config: { lang: 'en' | 'zh', replyLang: 'zh' | 'en' | null, bargeIn: boolean,
+   *             reply?: 'tts' | 'clips',
    *             body?: import('./config.js').BodyConfig, persona?: string },
    *   onReplyLangChange?: (lang: 'en' | 'zh' | null) => void,
    *   onFault?: (part: import('./strings.js').FaultPart, err: Error) => void,
@@ -802,6 +856,7 @@ export class Brain {
     for (let round = 0; ; round++) {
       const body = this.#body();
       let reply;
+      const replyMode = this.#reply(body);
       try {
         reply = await this.#llm.chat(
           [{
@@ -809,10 +864,11 @@ export class Brain {
             content: buildSystemPrompt({
               replyLang: this.#config.replyLang,
               persona: this.#config.persona,
+              reply: replyMode,
               body,
             }),
           }, ...this.#history],
-          tools ?? toolsOf(body),
+          tools ?? toolsOf(body, replyMode),
           { signal: turn.signal },
         );
       } catch (err) {
@@ -825,7 +881,7 @@ export class Brain {
         this.#fail('llm', /** @type {Error} */ (err));
         // A body that answers in clips has no voice to say it with: the earcon
         // is its whole apology (design §4.4).
-        if (body.reply !== 'clips') await this.#say(t(this.#config.lang, 'apiFailed'), turn, { kind: 'diagnostic' });
+        if (replyMode !== 'clips') await this.#say(t(this.#config.lang, 'apiFailed'), turn, { kind: 'diagnostic' });
         return;
       }
 
@@ -1019,7 +1075,7 @@ export class Brain {
     // that can answer "the model wrote a sentence, why is it silent".
     // A body that answers in clips has no TTS to put words through, whatever
     // its id is (design §4.4).
-    if (body.reply === 'clips') {
+    if (this.#reply(body) === 'clips') {
       if (reply.text) this.#trace(`[turn] ${body.id} does not speak: ${JSON.stringify(reply.text)}`);
       return;
     }
@@ -1028,6 +1084,17 @@ export class Brain {
 
   /** @returns {string} a template id, or a plugin body's id */
   #bodyId() { return this.#config.body?.id ?? 'toy'; }
+
+  /**
+   * How this character's reply is carried. The character owns the choice
+   * (`config.reply`, Task 3); until it is set, the body's preset decides, so a
+   * pet still barks and everything else still speaks.
+   * @param {import('./bodies.js').Body} body
+   * @returns {'tts' | 'clips'}
+   */
+  #reply(body) {
+    return this.#config.reply ?? defaultReply(body.template ?? body.id);
+  }
 
   /**
    * The body this turn runs on, resolved once per use: what the model is
