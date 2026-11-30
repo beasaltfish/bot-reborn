@@ -92,12 +92,18 @@ const LOOSE = {
  * @returns {Bench}
  */
 export function startBench(b, { board = true } = {}) {
-  const esp = board ? b.placed.find((p) => p.id === 'esp') : null;
-  if (board && !esp) throw new Error('the bench has no ESP32');
+  // The plan speaks of the ESP32 as `esp:` whatever the bench calls it: a bench
+  // saved before the id was fixed, or one whose board was taken off and put
+  // back as `esp2`, must still start a run. Carry the board over under the
+  // plan's id, or lay a fresh one when the bench has none; either way the run
+  // does not depend on the bench it is about to replace.
+  const esp = board
+    ? b.placed.find((p) => p.part === 'esp32') ?? emptyBench().placed.find((p) => p.id === 'esp')
+    : null;
   return {
     ...b,
     boards: [],
-    placed: esp ? [{ ...esp, at: { ...ESP_HOME }, rot: 0, seated: false, burnt: esp.burnt }] : [],
+    placed: esp ? [{ ...esp, id: 'esp', at: { ...ESP_HOME }, rot: 0, seated: false, burnt: esp.burnt }] : [],
     wires: [],
     usb: false,
   };

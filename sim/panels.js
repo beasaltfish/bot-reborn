@@ -360,13 +360,16 @@ export function createPanels(opts) {
   // ---- Status line ----
   /**
    * One line at the bottom; null hides it. Text only, except a pointer: a
-   * link that opens in a new tab, or an action that runs in place.
+   * link that opens in a new tab, or an action that runs in place. `tone`
+   * marks a sentence as a failure, so it is not mistaken for a plain hint.
    * @param {string | null} text
    * @param {{ href: string, label: string } | { action: { label: string, run(): void } } | { actions: { label: string, run(): void }[] }} [link]
+   * @param {'error'} [tone]
    */
-  function setStatus(text, link) {
+  function setStatus(text, link, tone) {
     status.hidden = !text;
     status.replaceChildren(text ?? '');
+    if (tone) status.dataset.tone = tone; else delete status.dataset.tone;
     if (!text || !link) return;
     if ('action' in link || 'actions' in link) {
       const all = 'actions' in link ? link.actions : [link.action];

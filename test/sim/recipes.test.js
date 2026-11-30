@@ -161,6 +161,26 @@ test('startBench keeps only the ESP32', () => {
   assert.equal(b.usb, false);
 });
 
+test('startBench reads the ESP32 by part, not by instance id', () => {
+  // A bench saved under another name (esp2) still starts a run; the plan
+  // speaks of `esp:` and every step expects that id.
+  const base = emptyBench();
+  const esp = base.placed.find((p) => p.part === 'esp32');
+  assert.ok(esp);
+  const numbered = { ...base, placed: base.placed.map((p) => (p === esp ? { ...p, id: 'esp2' } : p)) };
+  const b = startBench(numbered);
+  assert.deepEqual(b.placed.map((p) => [p.id, p.part]), [['esp', 'esp32']]);
+  assert.equal(b.placed[0].burnt, false);
+});
+
+test('startBench lays a fresh ESP32 when the bench has none', () => {
+  const base = emptyBench();
+  const bare = { ...base, placed: base.placed.filter((p) => p.part !== 'esp32') };
+  const b = startBench(bare);
+  assert.deepEqual(b.placed.map((p) => [p.id, p.part]), [['esp', 'esp32']]);
+  assert.equal(b.placed[0].seated, false);
+});
+
 test('the recipes are listed', () => {
   assert.deepEqual(RECIPES.map((r) => r.id), ['audio', 'screen', 'toy']);
   assert.equal(RECIPES[0].ending, 'Say hello');

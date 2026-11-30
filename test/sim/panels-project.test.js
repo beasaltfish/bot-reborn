@@ -65,6 +65,25 @@ test('project panel switches modes, focuses connections and yields to Parts', ()
   } finally { globalThis.document = previous.document; globalThis.window = previous.window; globalThis.addEventListener = previous.addEventListener; dom.window.close(); }
 });
 
+test('the status line can mark a sentence as an error', () => {
+  const dom = new JSDOM('<!doctype html><html lang="en"><body></body></html>', { url: 'https://example.test/sim/' });
+  const previous = { document: globalThis.document, window: globalThis.window, addEventListener: globalThis.addEventListener };
+  globalThis.document = dom.window.document; globalThis.window = dom.window; globalThis.addEventListener = dom.window.addEventListener.bind(dom.window);
+  try {
+    const panels = createPanels(/** @type {any} */ ({ hint: () => null, reset() {}, follow() {}, add() {}, carry() {}, start() {}, speed: 1, rememberSpeed() {},
+      projectState: () => ({ mode: 'free', evaluated: true, project: null, progress: [], selection: null, diagnoses: [] }),
+      focusProject() {}, clearProjectFocus() {},
+    }));
+    const status = /** @type {HTMLElement} */ (dom.window.document.querySelector('#status'));
+    panels.status('Tarot wand could not start: no board', undefined, 'error');
+    assert.equal(status.hidden, false);
+    assert.equal(status.dataset.tone, 'error');
+    assert.match(status.textContent ?? '', /could not start/);
+    panels.status('Tarot wand built.');
+    assert.equal(status.dataset.tone, undefined, 'a plain sentence clears the error tone');
+  } finally { globalThis.document = previous.document; globalThis.window = previous.window; globalThis.addEventListener = previous.addEventListener; dom.window.close(); }
+});
+
 test('guidance explains why it needs a project', () => {
   const dom = new JSDOM('<!doctype html><html lang="en"><body></body></html>', { url: 'https://example.test/sim/' });
   const previous = { document: globalThis.document, window: globalThis.window, addEventListener: globalThis.addEventListener };

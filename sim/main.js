@@ -1854,13 +1854,46 @@ export function startRun(recipeId, screenId, mode, hooks = {}, wand = false, spe
 /**
  * Build a plan onto a fresh bench, keeping the previous one for Back to my bench.
  * Project plans have no body demo, so this returns inert run controls.
+ * A plan that cannot start says why: leaving `running` on would make every
+ * later Build and Demo refuse in silence until the page was reloaded.
  * @param {string} planId
  * @param {'build'|'watch'|'step'} [mode]
  * @param {{ onSay?(text: string): void, onEnd?(): void }} [hooks]
  */
 export function startPlan(planId, options = {}, mode = 'build', hooks = {}, speed = 1) {
   const plan = planById(planId, options);
-  if (!plan || running) return null;
+  if (!plan) return null;
+  if (running) {
+    panels.status(simText(document.documentElement.lang === 'zh' ? 'zh' : 'en', 'project.busy'));
+    return null;
+  }
+  try {
+    return beginPlan(plan, mode, hooks, speed);
+  } catch (error) {
+    running = false;
+    runner = null;
+    recipeOn = null;
+    offerOnEnd = null;
+    activeProject = null;
+    hooks.onEnd?.();
+    const lang = document.documentElement.lang === 'zh' ? 'zh' : 'en';
+    panels.status(simText(lang, 'project.startFailed', {
+      name: simText(lang, `project.${plan.id}`),
+      reason: error instanceof Error ? error.message : String(error),
+    }), undefined, 'error');
+    return null;
+  }
+}
+
+/**
+ * The run itself: synchronous setup, then either the built bench or the
+ * runner. Kept apart so a throw reaches startPlan before any runner exists.
+ * @param {import('./plan.js').Plan} plan
+ * @param {'build'|'watch'|'step'} mode
+ * @param {{ onSay?(text: string): void, onEnd?(): void }} hooks
+ * @param {number} speed
+ */
+function beginPlan(plan, mode, hooks, speed) {
   stopBenchBehavior();
   const board = planUsesBoard(plan);
   running = true;
