@@ -6,7 +6,7 @@
 // in one line, and flat stays backward compatible: a config written before a
 // field existed is simply missing that key.
 
-import { TEMPLATE_IDS, TEMPLATES } from './bodies.js';
+import { TEMPLATE_IDS, TEMPLATES, defaultReply, replyProblem, resolveBody } from './bodies.js';
 
 export const CONFIG_KEY = 'voicebot.config';
 
@@ -76,11 +76,24 @@ export function reflexReady(r) {
 
 const isPlain = (/** @type {unknown} */ v) => typeof v === 'object' && v !== null && !Array.isArray(v);
 
+/** A list the prompt can join as it stands: strings, and nothing else. */
+const isStringList = (/** @type {unknown} */ v) =>
+  Array.isArray(v) && v.every((item) => typeof item === 'string');
+
 /**
  * The configurable half of a body, copied key by key and only when the shape
  * allows it. Never invent a key: an absent one means "follow the template",
  * and an empty list a file did not contain is not the same thing. Anything
  * wrong deeper than this is `bodyProblem`'s job, when the body is written.
+ *
+ * Two old spellings are read here and not passed on. `actions` is `tools` —
+ * the character's own list under its old name until 2026-11-30, and ignored
+ * once the file has the new key (so "inherit" sent as `tools: null` is not
+ * undone by a leftover list). `prompts.rules` said this body's facts *instead
+ * of* the template's, so it becomes the constraints replacement it always
+ * was, never an addition. `prompts.voice` is read in `loadConfig`, because a
+ * persona is the character's, not the body's; a malformed `prompts` costs the
+ * whole key, as it always did.
  * @param {any} p
  * @returns {BodyPatch}
  */
@@ -89,9 +102,12 @@ function patchOf(p) {
   const patch = {};
   if (typeof p.template === 'string') patch.template = p.template;
   if (isPlain(p.label)) patch.label = p.label;
+  const tools = p.tools !== undefined ? p.tools : p.actions;
+  if (Array.isArray(tools)) patch.tools = tools;
+  if (isStringList(p.extraConstraints)) patch.extraConstraints = p.extraConstraints;
   const prompts = promptsOf(p.prompts);
-  if (prompts) patch.prompts = prompts;
-  if (Array.isArray(p.actions)) patch.actions = p.actions;
+  if (prompts?.rules !== undefined) patch.constraints = prompts.rules;
+  if (isPlain(p.display)) patch.display = p.display;
   if (Array.isArray(p.triggers)) patch.triggers = p.triggers;
   return patch;
 }
@@ -110,18 +126,18 @@ function patchOf(p) {
  * able to refuse a body a person typed in the editor. This check belongs to
  * the save file, not to resolution.
  * @param {any} p
- * @returns {Partial<import('./bodies.js').Prompts> | undefined}
+ * @returns {Partial<import('./bodies.js').LegacyPrompts> | undefined}
  */
 function promptsOf(p) {
   if (!isPlain(p)) return undefined;
-  /** @type {Partial<import('./bodies.js').Prompts>} */
+  /** @type {Partial<import('./bodies.js').LegacyPrompts>} */
   const prompts = {};
   if ('voice' in p) {
     if (typeof p.voice !== 'string' || p.voice.trim() === '') return undefined;
     prompts.voice = p.voice;
   }
   if ('rules' in p) {
-    if (!Array.isArray(p.rules) || p.rules.some((/** @type {unknown} */ r) => typeof r !== 'string')) return undefined;
+    if (!isStringList(p.rules)) return undefined;
     prompts.rules = p.rules;
   }
   return prompts;
@@ -138,10 +154,10 @@ function promptsOf(p) {
  * - an id the templates know (or the old `car`) — that id and the rest of the
  *   patch, as saved;
  * - an id nobody knows — kept when it is a string and the patch carries
- *   `actions` or `template` (a body of one's own), otherwise `none` plus the
+ *   `tools` or `template` (a body of one's own), otherwise `none` plus the
  *   patch keys whose shape is right. A typo must not claim wheels; a body of
- *   one's own is told apart by carrying `actions`, not by its id, and an id
- *   that is not a string is no id at all.
+ *   one's own is told apart by carrying tools, not by its id, and an id that
+ *   is not a string is no id at all.
  *
  * `motion` was the old name for the same five values, so an old file loads
  * unchanged. `template` is a template id or a plugin body's id: both are plain
@@ -158,21 +174,56 @@ function bodyOf(body) {
   const id = raw === 'car' ? 'toy' : raw;
   const patch = patchOf(p);
   // An unknown id is a typo only when nothing else says it is a body of one's
-  // own. `actions` (its own program) or `template` (the base it copied) is
-  // that claim; without either the id must not claim wheels. Keeping the id is
-  // what lets the admin show "my-dog" instead of rewriting it to "Voice only".
+  // own. `tools` (its own program, or `actions` as it was spelled) or
+  // `template` (the base it copied) is that claim; without either the id must
+  // not claim wheels. Keeping the id is what lets the admin show "my-dog"
+  // instead of rewriting it to "Voice only".
   //
-  // The id must be a string to be kept. A file with `actions` and no id used
+  // The id must be a string to be kept. A file with `tools` and no id used
   // to yield `{ id: undefined }`, which the brain reads as `toy`
   // (`body?.id ?? 'toy'`) and the admin as `none` (`resolveBody`) — one file,
   // two bodies. No id, nothing to keep: the fallback is the same one a typo
   // gets. Tested on `raw` because that is the value as stored; `car` has
   // already become a string above.
   if (typeof raw === 'string'
-    && (TEMPLATE_IDS.includes(id) || patch.actions !== undefined || patch.template !== undefined)) {
+    && (TEMPLATE_IDS.includes(id) || patch.tools !== undefined || patch.template !== undefined)) {
     return { id, ...patch };
   }
   return { id: 'none', ...patch };
+}
+
+/**
+ * How this character's answer is carried, from a file that may predate the
+ * field. `replyProblem` is the judge, and its sentence is an answer, not a
+ * repair: a value it refuses is left out, and the preset answers instead —
+ * the load path has nobody at hand to be told what was wrong. A body that
+ * cannot speak has no `tts` to fall back to, so the fallback is judged too.
+ * @param {unknown} stored
+ * @param {BodyConfig} body the patch as saved
+ * @returns {'tts' | 'clips'}
+ */
+function replyOf(stored, body) {
+  const resolved = resolveBody(body.id, body);
+  const preferred = defaultReply(body.template ?? body.id);
+  const fallback = replyProblem(preferred, resolved) === null ? preferred : 'clips';
+  if (replyProblem(stored, resolved) !== null) return fallback;
+  return /** @type {'tts' | 'clips'} */ (stored);
+}
+
+/**
+ * Who the character is. What the person wrote wins; failing that, a body of
+ * one's own (not one of the five presets) used to carry its voice in the body
+ * file, and that voice is its persona. A preset's voice became
+ * `PRESET_PERSONA`, so promoting it here would drop the default creature the
+ * seed is made of.
+ * @param {any} p the stored config
+ * @param {BodyConfig} body the patch as saved
+ * @returns {string}
+ */
+function personaOf(p, body) {
+  if (typeof p.persona === 'string' && p.persona.trim() !== '') return p.persona;
+  if (TEMPLATE_IDS.includes(/** @type {any} */ (body.id))) return '';
+  return promptsOf(isPlain(p.body) ? p.body.prompts : undefined)?.voice ?? '';
 }
 
 /**
@@ -279,6 +330,12 @@ export function defaultConfig(_navLang = globalThis.navigator?.language) {
     // accident. A file that predates the field still reads as the car it was
     // (`bodyOf`), so old characters keep working.
     body: { id: 'none' },
+    // No `reply` key here on purpose. Absent means "the body's preset
+    // answers" (`defaultReply`), which is the only spelling of "nobody picked
+    // yet" that survives a body change: a pet adopted later must bark, not
+    // keep a `tts` a default had written down. `loadConfig` fills it for every
+    // character that has a file.
+    //
     // Who it is, in the admin's words; empty is brain.js's DEFAULT_PERSONA.
     // Only this part of the system prompt is theirs (see buildSystemPrompt).
     persona: '',
@@ -319,6 +376,11 @@ export function loadConfig(storage = globalThis.localStorage) {
     const raw = storage?.getItem(CONFIG_KEY);
     if (!raw) return d;
     const p = JSON.parse(raw);
+    // The patch as saved: `bodyOf` normalises the id over a leftover
+    // `motion` and the old `actions`/`prompts` keys, but does not resolve a
+    // body. `reply` and the persona are the character's, so they are worked
+    // out from it here, not in `bodyOf`.
+    const body = bodyOf(p.body);
     return {
       stt: { ...d.stt, ...p.stt },
       llm: { ...d.llm, ...p.llm },
@@ -331,10 +393,9 @@ export function loadConfig(storage = globalThis.localStorage) {
       bargeIn: p.bargeIn ?? d.bargeIn,
       ttsPath: p.ttsPath ?? d.ttsPath,
       wakeWord: p.wakeWord ?? d.wakeWord,
-      // The patch as saved: `bodyOf` normalises the id over a leftover
-      // `motion` and keeps the rest of the patch, but does not resolve a body.
-      body: bodyOf(p.body),
-      persona: typeof p.persona === 'string' ? p.persona : d.persona,
+      body,
+      reply: replyOf(p.reply, body),
+      persona: personaOf(p, body),
       // Spread over the default, so a config stored before this field existed
       // loads as "never measured" rather than as undefined. Reading
       // undefined.steerSwapped throws at startup, and the product would refuse
@@ -391,6 +452,7 @@ export function resetSticky(cfg) {
  *   ttsPath: 'webaudio' | 'loopback' | 'speechSynthesis',
  *   wakeWord: boolean,
  *   body: BodyConfig,
+ *   reply?: 'tts' | 'clips',
  *   persona: string,
  *   calibration: Calibration,
  * }} Config

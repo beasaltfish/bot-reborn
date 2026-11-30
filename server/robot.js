@@ -7,7 +7,7 @@ import { Brain } from '../core/brain.js';
 import { faultOf } from '../core/fault.js';
 import { Reflex } from '../core/reflex.js';
 import { reflexReady } from '../core/config.js';
-import { resolveBody } from '../core/bodies.js';
+import { defaultReply, resolveBody } from '../core/bodies.js';
 import { verbsOf } from '../core/actions.js';
 import { OpenAiCompatLlm } from '../core/providers/llm-openai-compat.js';
 import { RemotePipeline } from './body/pipeline.js';
@@ -99,9 +99,10 @@ export function startRobot(conn, deps) {
   });
   // A pet's bark is its reply; for a talking body TTS is, unless the call
   // site tagged it diagnostic (an apology). Both are labelled at the mouth,
-  // where the audio actually goes out: what decides is the body's `reply`,
-  // whether its answer is clips or a spoken voice.
-  const replySound = body.reply === 'clips' ? 'reply' : 'sound';
+  // where the audio actually goes out: what decides is the character's
+  // `reply`, whether its answer is clips or a spoken voice. A config written
+  // before the field existed carries none, and follows the body's preset.
+  const replySound = (config.reply ?? defaultReply(body.template ?? body.id)) === 'clips' ? 'reply' : 'sound';
   const tts = new PcmTts(makeTtsSource(config.tts, net), { mouth });
   /** @type {(part: import('../core/strings.js').FaultPart, err: Error) => void} */
   const onFault = (part, err) => {

@@ -58,9 +58,19 @@ export interface BodyAction {
 
 export interface BodyTrigger { on: 'shake' | 'button'; action: string }
 
+/** What the screen draws, when the body has one: the animator, and the
+ * optional text layer with its two limits. */
+export interface BodyDisplay {
+  anims?: string;
+  caption?: { lines: number; maxChars: number };
+}
+
 /** `config.body`: which template this character follows, and what it replaced.
- * Absent keys inherit the template; `actions: null` is the wire form of
- * "remove the override" that the page sends before a reload drops the key. */
+ * Absent keys inherit the template; `tools: null` is the wire form of
+ * "remove the override" that the page sends before a reload drops the key.
+ * `actions` and `prompts` are the old spellings: the server reads the first as
+ * `tools`, and turns `prompts.rules` into `constraints` and `prompts.voice`
+ * into the persona. */
 export interface BodyConfig {
   /** A template id, or the id of a plugin body (`my-servo`): both are local, so
    * `id` is a plain string. */
@@ -69,9 +79,19 @@ export interface BodyConfig {
    * when the character was built from a plugin card. */
   template?: string;
   label?: { en: string; zh: string };
-  prompts?: { voice?: string; rules?: string[] };
+  /** The character's own tools; an array replaces the template's, `null`
+   * inherits them. */
+  tools?: BodyAction[] | null;
+  /** The old key for the same list; the server reads it as `tools`. */
   actions?: BodyAction[] | null;
+  /** Added to the body's own facts, never able to remove one. */
+  extraConstraints?: string[] | null;
+  /** Replaces the template's display; `null` removes the override. */
+  display?: BodyDisplay | null;
   triggers?: BodyTrigger[] | null;
+  /** The old prompt pair, read on load only: `rules` replaced the constraints,
+   * `voice` seeded a body of one's own. */
+  prompts?: { voice?: string; rules?: string[] };
 }
 
 export interface Config {
@@ -86,6 +106,9 @@ export interface Config {
   /** Which template of core/bodies.js this character follows; old files said
    * `motion`. */
   body: BodyConfig;
+  /** How the answer is carried. Absent in a file written before the field
+   * existed; the brain then follows the body's preset (`pet` barks). */
+  reply?: 'tts' | 'clips';
   /** Empty means brain.js's DEFAULT_PERSONA. */
   persona: string;
 }
