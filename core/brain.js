@@ -872,15 +872,17 @@ export class Brain {
   /** Spec §6.4: cleared when the session times out back to SLEEPING. */
   resetHistory() { this.#history = []; }
 
-  /** @param {string} userText */
-  async handle(userText) {
+  /**
+   * Both entries into a turn — the microphone and a shaken wand — begin the
+   * same way: a blank caption, a fresh abort controller, and no card carried
+   * over from the last reading.
+   * @returns {AbortController}
+   */
+  #beginTurn() {
     this.#beeped = false;
-    const text = userText.trim();
-    if (text === '') { this.#earcon('huh'); return; }
-    // A new turn begins with a blank screen: the last reply must not stay up
-    // while the robot is thinking about something else.
+    // The last reply must not stay up while the robot is thinking about
+    // something else, whoever started the turn.
     this.#caption?.(null);
-
     // Scoped to the whole turn, not just the LLM call: the reflex below runs
     // before the model is ever reached and the apiFailed line after it fails,
     // and a stop button that works on most turns but silently not on those is
@@ -890,6 +892,26 @@ export class Brain {
     // A turn is not a command: a speak-only turn leaves whatever a previous
     // dispatch still has queued alone. `#dispatch` and `cancel()` take the body.
     this.#turnCard = null;
+    return turn;
+  }
+
+  /**
+   * Whether this controller is still the turn in flight and nobody cancelled
+   * it. A reply that arrives after a cancel or a newer turn must not write to
+   * the caption the next turn already cleared.
+   * @param {AbortController} turn
+   * @returns {boolean}
+   */
+  #current(turn) {
+    return turn === this.#turn && !turn.signal.aborted;
+  }
+
+  /** @param {string} userText */
+  async handle(userText) {
+    this.#beeped = false;
+    const text = userText.trim();
+    if (text === '') { this.#earcon('huh'); return; }
+    const turn = this.#beginTurn();
 
     // Configurable reflex spec §3: asked before the LLM, never beside it.
     // Anything but a fire falls through to the LLM below, untouched.
@@ -1139,7 +1161,9 @@ export class Brain {
     // builds its caption from the same two facts, so a body with no screen or
     // no declared caption is never handed one. Set before the clips return:
     // a body that answers in sounds still writes its words on the screen.
-    if (speak && reply.text && this.#showsCaption(body)) this.#caption?.(reply.text);
+    if (speak && reply.text && this.#showsCaption(body) && this.#current(turn)) {
+      this.#caption?.(reply.text);
+    }
 
     // The user's call (pet screen spec §4.3): a dog barks, it does not talk.
     // The reply is not shown or spoken anywhere; the trace is the only place
@@ -1354,11 +1378,10 @@ export class Brain {
       this.#trace('[tarot] drawCard ignored: this body has no shake trigger that draws');
       return;
     }
-    this.#beeped = false;
-    const turn = new AbortController();
-    this.#turn = turn;
-    // A draw sends no command, so it does not take the body; see #dispatch.
-    this.#turnCard = null;
+    // A shake starts a turn like speaking does: the old reading goes off the
+    // screen before the new one is shuffled. A draw sends no command, so it does
+    // not take the body; see #dispatch.
+    const turn = this.#beginTurn();
     const card = await this.#startDraw();
     this.#pushUser(`[The person shook the wand and drew a card.]\n${describeDraw(card)}`);
     this.#trimHistory();

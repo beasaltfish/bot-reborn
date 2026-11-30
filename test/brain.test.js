@@ -1761,6 +1761,35 @@ test('a screen without a caption declared never writes a reply', async () => {
   assert.deepEqual(seen, [null]);
 });
 
+test('a reply that arrives after cancel does not light the caption again', async () => {
+  /** @type {Array<string | null>} */ const seen = [];
+  let release = () => {};
+  const gate = new Promise((resolve) => { release = () => resolve(undefined); });
+  const h = brainHarness({
+    id: 'pet', display: CAPTION, caption: (text) => seen.push(text), reply: say('Too late.'),
+  });
+  // The model answers after the user has already cancelled the turn.
+  h.llm.chat = async () => {
+    await gate;
+    return say('Too late.');
+  };
+  const done = h.brain.handle('hello');
+  h.brain.cancel();
+  release();
+  await done;
+  assert.deepEqual(seen, [null], 'the cancelled turn cleared the old text and wrote nothing');
+});
+
+test('a shaken draw clears the previous reading before the new one', async () => {
+  /** @type {Array<string | null>} */ const seen = [];
+  const h = brainHarness({
+    id: 'tarot', display: CAPTION, caption: (text) => seen.push(text), reply: say('The Tower.'),
+  });
+  await h.brain.handle('hello');
+  await h.brain.drawCard();
+  assert.deepEqual(seen, [null, 'The Tower.', null, 'The Tower.']);
+});
+
 test('the prompt is the body\'s constraints, not a branch on its id', () => {
   // The body no longer owns the voice (that is the preset persona); what it
   // owns is the list of facts the model must not negotiate with.
