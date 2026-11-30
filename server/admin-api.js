@@ -17,8 +17,37 @@ import { verbsOf } from '../core/actions.js';
 import { installModule } from './modules.js';
 import { BODIES_DIR } from './plugin-startup.js';
 import { pluginManifests, saveBody } from './plugin-bodies.js';
+import { frameSizes, sizeKey, DEFAULT_SIZE } from '../core/screens.js';
 
 const MAX_BODY = 64 * 1024;
+/** A caption is a reply, not an essay; the panel shows a few dozen cells. */
+const MAX_CAPTION_TEXT = 1000;
+/** The preview the admin draws before a body is online: dark plate, white band. */
+const PREVIEW_SIZE = DEFAULT_SIZE;
+
+/**
+ * Why a preview request cannot be drawn, or null when it can. One sentence,
+ * because the admin shows it as it is.
+ * @param {any} input
+ * @returns {string | null}
+ */
+function previewProblem(input) {
+  if (typeof input?.text !== 'string') return 'text must be a string';
+  const text = input.text.trim();
+  if (!text) return 'text must not be empty';
+  if (text.length > MAX_CAPTION_TEXT) return `text must be at most ${MAX_CAPTION_TEXT} characters`;
+  if (!Number.isInteger(input.lines) || input.lines < 1 || input.lines > 4) {
+    return 'lines must be a whole number from 1 to 4';
+  }
+  if (!Number.isInteger(input.maxChars) || input.maxChars < 10 || input.maxChars > 200) {
+    return 'maxChars must be a whole number from 10 to 200';
+  }
+  const size = input.size === undefined ? PREVIEW_SIZE : input.size;
+  if (typeof size !== 'string' || !frameSizes().some((s) => sizeKey(s) === size)) {
+    return `size must be one of ${frameSizes().map(sizeKey).join(', ')}`;
+  }
+  return null;
+}
 
 /**
  * A non-secret name for one pairing: the same token always has the same name,
@@ -49,15 +78,27 @@ function verbsOfBody(config) {
  *           presence?: { of(id: string, setupId?: string): { lastSeenAt?: number, lastSpokeAt?: number } },
  *           bodyKind?: (setupId: string) => 'phone' | undefined,
  *           modules?: Record<string, import('./modules.js').ModuleManifest>,
- *           bodiesDir?: string, log?: (line: string) => void }} opts
+ *           bodiesDir?: string, log?: (line: string) => void,
+ *           captionRenderer?: { render(baseJpeg: Buffer | null, size: { w: number, h: number },
+ *                                      lines: string[]): Promise<Buffer> } }} opts
  *   `dev` exists only when the brain was started with --dev (tarot mode spec §5).
  *   `presence` is this process's memory; with none, the summary omits both times.
  *   `bodyKind` is this process's last admitted body kind for a pairing.
  *   `modules` is the catalogue the brain read at startup, and `bodiesDir` is
  *   where an install writes it; with neither, nothing can be installed.
+ *   `captionRenderer` is injectable so a test can fail a draw without sharp;
+ *   without it the caption module is imported on first use, so a brain that
+ *   cannot load sharp still serves every other route.
  */
 export function createAdminApi(opts) {
   const check = createCheckApi({ fetch: opts.fetch, timeoutMs: opts.checkTimeoutMs });
+  /** @type {Promise<typeof import('./screen/caption.js')> | undefined} */
+  let captionModule;
+  const loadCaption = () => (captionModule ??= import('./screen/caption.js'));
+  /** The default renderer is stateful (it remembers the clipping warning). */
+  /** @type {{ render(base: Buffer | null, size: { w: number, h: number }, lines: string[]): Promise<Buffer> } | undefined} */
+  let defaultRenderer;
+
   /** @param {import('./characters.js').Character} c @param {Set<string>} online */
   const detail = (c, online) => ({
     id: c.id, name: c.name, token: c.token, setupId: setupIdFor(c.token), config: c.config,
@@ -258,6 +299,44 @@ export function createAdminApi(opts) {
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         return send(message.includes('invalid') ? 403 : 404, { error: message });
+      }
+    }
+    // What the caption will look like on a body's panel, before that body is
+    // online: the same wrapper and the same renderer the caption layer uses,
+    // drawn on the dark plate a frame with no picture gets. Bytes, not JSON.
+    if (path === '/api/screen/preview') {
+      if (req.method !== 'POST') return send(405, { error: 'method not allowed' });
+      let input;
+      try { input = await readJson(req); } catch { return send(400, { error: 'the preview request must be JSON' }); }
+      const problem = previewProblem(input);
+      if (problem) return send(400, { error: problem });
+      const key = input.size === undefined ? PREVIEW_SIZE : input.size;
+      const size = frameSizes().find((s) => sizeKey(s) === key);
+      if (!size) return send(400, { error: 'size must be one of the frame sizes' });
+
+      let caption;
+      try {
+        caption = await loadCaption();
+      } catch {
+        // sharp is a native module: a build without it must not take the
+        // preview route down with a throw, and must say what is missing.
+        return send(501, { error: 'caption rendering is unavailable: the sharp module did not load' });
+      }
+      try {
+        const renderer = opts.captionRenderer
+          ?? (defaultRenderer ??= caption.createCaptionRenderer({ log: opts.log }));
+        const lines = caption.wrapCaption(input.text, { lines: input.lines, maxChars: input.maxChars });
+        // No live frame: the preview is about the text layer, and a dark plate
+        // over nothing is what the panel shows with no animation.
+        const jpeg = await renderer.render(null, { w: size.w, h: size.h }, lines);
+        res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Cache-Control': 'no-store' });
+        res.end(jpeg);
+        return;
+      } catch (error) {
+        (opts.log ?? console.error)(
+          `caption preview: ${error instanceof Error ? error.message : String(error)}`,
+        );
+        return send(502, { error: 'the caption renderer could not draw the preview' });
       }
     }
     const m = path.match(/^\/api\/characters(?:\/([^/]+))?(\/token)?\/?$/);

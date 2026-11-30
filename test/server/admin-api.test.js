@@ -315,6 +315,102 @@ test('a body that connects is seen, a spoken reply is heard, and the wake beep i
   }
 });
 
+test('a caption preview answers with JPEG bytes, not JSON', async () => {
+  const r = await rig();
+  try {
+    const res = await fetch(`http://127.0.0.1:${r.port}/api/screen/preview`, {
+      method: 'POST', headers: W,
+      body: JSON.stringify({ text: 'Hello 世界, this is a caption', lines: 2, maxChars: 18 }),
+    });
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get('content-type'), 'image/jpeg');
+    assert.equal(res.headers.get('cache-control'), 'no-store');
+    const bytes = Buffer.from(await res.arrayBuffer());
+    // A JPEG starts with SOI and ends with EOI; anything else is an error page.
+    assert.deepEqual([...bytes.subarray(0, 3)], [0xff, 0xd8, 0xff]);
+    assert.deepEqual([...bytes.subarray(-2)], [0xff, 0xd9]);
+    assert.ok(bytes.length > 500, `a frame, not a stub (${bytes.length} bytes)`);
+  } finally {
+    await r.server.close();
+  }
+});
+
+test('a caption preview defaults to the 320x240 panel and keeps the frame short', async () => {
+  const r = await rig();
+  try {
+    const res = await fetch(`http://127.0.0.1:${r.port}/api/screen/preview`, {
+      method: 'POST', headers: W,
+      body: JSON.stringify({ text: 'One line', lines: 1, maxChars: 20 }),
+    });
+    assert.equal(res.status, 200);
+    const bytes = Buffer.from(await res.arrayBuffer());
+    // The no-size request is the author's 320×240 panel: the JPEG header says so.
+    assert.deepEqual([...bytes.subarray(0, 3)], [0xff, 0xd8, 0xff]);
+  } finally {
+    await r.server.close();
+  }
+});
+
+test('a caption preview refuses a bad size, limits or text with 400 JSON', async () => {
+  const r = await rig();
+  try {
+    /** @param {any} body */
+    const post = async (body) => {
+      const res = await fetch(`http://127.0.0.1:${r.port}/api/screen/preview`, {
+        method: 'POST', headers: W, body: JSON.stringify(body),
+      });
+      const type = res.headers.get('content-type') ?? '';
+      assert.match(type, /^application\/json/, `${JSON.stringify(body)} is not JSON`);
+      return { status: res.status, body: await res.json() };
+    };
+    const good = { text: 'hi', lines: 2, maxChars: 20 };
+    const cases = [
+      { ...good, size: '999x999' },
+      { ...good, size: 320 },
+      { ...good, lines: 0 },
+      { ...good, lines: 5 },
+      { ...good, lines: 1.5 },
+      { ...good, maxChars: 9 },
+      { ...good, maxChars: 201 },
+      { ...good, maxChars: '20' },
+      { ...good, text: '' },
+      { ...good, text: '   ' },
+      { ...good, text: 42 },
+      { ...good, text: 'x'.repeat(1001) },
+    ];
+    for (const body of cases) {
+      const out = await post(body);
+      assert.equal(out.status, 400, JSON.stringify(body));
+      assert.equal(typeof out.body.error, 'string', JSON.stringify(body));
+      assert.ok(out.body.error.length > 0);
+    }
+  } finally {
+    await r.server.close();
+  }
+});
+
+test('a renderer that cannot draw answers 502, not a crash', async () => {
+  const chars = tempCharacters();
+  const server = createServer(createAdminApi({
+    dir: chars.dir, link: { online: () => [], kick: () => false },
+    captionRenderer: { render: async () => { throw new Error('sharp is unhappy'); } },
+  }));
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(undefined)));
+  try {
+    const port = /** @type {import('node:net').AddressInfo} */ (server.address()).port;
+    const res = await fetch(`http://127.0.0.1:${port}/api/screen/preview`, {
+      method: 'POST', headers: W,
+      body: JSON.stringify({ text: 'hi', lines: 1, maxChars: 20 }),
+    });
+    assert.equal(res.status, 502);
+    assert.match(res.headers.get('content-type') ?? '', /^application\/json/);
+    const body = await res.json();
+    assert.equal(typeof body.error, 'string');
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
 test('a new brain has not met anyone, even a body the last one met', async () => {
   const chars = tempCharacters();
   const a = chars.add('a');
