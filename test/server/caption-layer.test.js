@@ -163,17 +163,45 @@ test('nextBase alone sends nothing and starts no timer', async () => {
   assert.equal(r.layer.active, false);
 });
 
-test('a render with no base frame still draws, and stop ends the band without drawing', async () => {
+test('with no animation frame, a clear restores a fallback frame for every size', async () => {
   const r = rig();
   r.layer.set('hi');
   await r.clock.advance(0);
   assert.deepEqual(r.shown(), [['cap:320x240:none', 'cap:240x240:none']]);
 
-  const before = r.sent.length;
-  r.layer.stop();
+  r.layer.clear();
+  await r.clock.advance(0);
   assert.equal(r.layer.active, false);
-  await r.clock.advance(3000);
-  assert.equal(r.sent.length, before, 'stop does not repaint');
+  assert.equal(r.sent.length, 2, 'the screen is sent something, not left on the caption');
+  assert.deepEqual(r.shown().at(-1), ['cap:320x240:none', 'cap:240x240:none']);
+  assert.ok(
+    r.renders.some((call) => call.lines.length === 0 && call.size.w === 240),
+    'a fallback was drawn for the size that had no base',
+  );
+});
+
+test('the ttl restores a fallback too when no base frame exists', async () => {
+  const r = rig();
+  r.layer.set('hi');
+  await r.clock.advance(1500);
+  assert.equal(r.layer.active, false);
+  assert.equal(r.sent.length, 4, 'three composites then one restored frame');
+  assert.deepEqual(r.shown().at(-1), ['cap:320x240:none', 'cap:240x240:none']);
+  assert.ok(r.renders.some((call) => call.lines.length === 0), 'the fallback was drawn, not sent empty');
+});
+
+test('a missing size gets its fallback while the other keeps the animation frame', async () => {
+  const r = rig();
+  r.layer.nextBase((size) => (size === '320x240' ? buf('base-320') : undefined));
+  r.layer.set('hi');
+  await r.clock.advance(0);
+  r.layer.clear();
+  await r.clock.advance(0);
+
+  const last = r.sent.at(-1);
+  assert.ok(last, 'a frame was sent');
+  assert.equal(last('320x240')?.toString(), 'base-320');
+  assert.ok(last('240x240'), 'the size with no animation still gets a frame');
 });
 
 test('clear while no caption is up sends nothing', async () => {
@@ -231,7 +259,7 @@ test('a render in flight when clear() runs never reaches the screen', async () =
   assert.equal(sent.length, 1, 'the stale caption frame is dropped, not sent late');
 });
 
-test('a render in flight when stop() runs never reaches the screen', async () => {
+test('a render in flight when stop() runs is dropped, and one frame is restored', async () => {
   const clock = new FakeClock();
   /** @type {import('../../server/pet/frames.js').FramePick[]} */ const sent = [];
   const held = heldRenderer();
@@ -250,12 +278,14 @@ test('a render in flight when stop() runs never reaches the screen', async () =>
   await clock.advance(0);
 
   layer.stop();
+  assert.equal(sent.length, 1, 'stop restores the animation frame at once');
+  assert.equal(sent[0]('320x240')?.toString(), 'base');
   held.releases.splice(0).forEach((release) => release());
   await clock.advance(1000);
-  assert.equal(sent.length, 0, 'stop draws nothing, not even the frame in flight');
+  assert.equal(sent.length, 1, 'the caption frame in flight is dropped, not sent late');
 });
 
-test('a second set drops the frame the first text was still drawing', async () => {
+test('stop restores a fallback when the body leaves with no animation frame', async () => {
   const clock = new FakeClock();
   /** @type {import('../../server/pet/frames.js').FramePick[]} */ const sent = [];
   const held = heldRenderer();
@@ -269,20 +299,107 @@ test('a second set drops the frame the first text was still drawing', async () =
     fps: 2,
   });
 
-  layer.set('one');
+  layer.set('hi');
   await clock.advance(0);
-  layer.set('two');
-  await clock.advance(0);
-  assert.equal(held.rendered.length, 4, 'both texts started their own renders');
-
-  held.releases.splice(0, 2).forEach((release) => release());
-  await clock.advance(0);
-  assert.equal(sent.length, 0, 'the first text never reached the screen');
-
+  layer.stop();
+  // The caption batch and the fallback draws are all held by this renderer.
   held.releases.splice(0).forEach((release) => release());
   await clock.advance(0);
-  assert.equal(sent.length, 1, 'only the current text is drawn');
-  assert.equal(sent[0]('320x240')?.toString(), 'late:320');
+
+  assert.equal(layer.active, false);
+  assert.equal(sent.length, 1, 'one frame is sent after the body is gone');
+  const last = sent.at(-1);
+  assert.ok(last, 'a frame was sent');
+  assert.ok(last('320x240'), 'the screen is not left on the caption');
+  assert.ok(last('240x240'));
+});
+
+test('concurrent sets keep one batch in flight and draw only the last text', async () => {
+  const clock = new FakeClock();
+  /** @type {import('../../server/pet/frames.js').FramePick[]} */ const sent = [];
+  /** @type {{ size: { w: number, h: number }, lines: string[] }[]} */ const started = [];
+  /** @type {(() => void)[]} */ const releases = [];
+  const renderer = {
+    /** @param {Buffer | null} _base @param {{ w: number, h: number }} size @param {string[]} lines */
+    render(_base, size, lines) {
+      started.push({ size, lines });
+      return new Promise((resolve) => {
+        releases.push(() => resolve(buf(`late:${size.w}:${lines.join('/')}`)));
+      });
+    },
+  };
+  const layer = createCaptionLayer({
+    screen: (pick) => sent.push(pick),
+    sizes: SIZES,
+    renderer,
+    limits: LIMITS,
+    after: clock.after,
+    ttlMs: 5000,
+    fps: 2,
+  });
+
+  layer.set('one');
+  await clock.advance(0);
+  assert.equal(started.length, 2, 'one batch of two sizes');
+
+  layer.set('two');
+  await clock.advance(0);
+  layer.set('three');
+  await clock.advance(0);
+  assert.equal(started.length, 2, 'the next texts wait: one batch in flight');
+
+  releases.splice(0).forEach((release) => release());
+  await clock.advance(0);
+  assert.equal(started.length, 4, 'the last text starts once the first batch is done');
+  assert.deepEqual(started.slice(2).map((call) => call.lines), [['three'], ['three']]);
+  assert.equal(sent.length, 0, 'the first and the middle text never reached the screen');
+
+  releases.splice(0).forEach((release) => release());
+  await clock.advance(0);
+  assert.equal(sent.length, 1, 'only the last text is drawn');
+  assert.equal(sent[0]('320x240')?.toString(), 'late:320:three');
+});
+
+test('renew restarts the ttl while a caption is up', async () => {
+  const r = rig();
+  r.layer.nextBase(() => buf('still'));
+  r.layer.set('hi');
+  await r.clock.advance(1000);
+  assert.equal(r.layer.active, true);
+
+  r.layer.renew();
+  await r.clock.advance(1000);
+  assert.equal(r.layer.active, true, 'the renewed ttl has not run out yet');
+
+  await r.clock.advance(600);
+  assert.equal(r.layer.active, false, '1500 ms after the renewal, the band comes down');
+});
+
+test('renew after the ttl shows the same text when its speech finally starts', async () => {
+  const r = rig();
+  r.layer.nextBase(() => buf('still'));
+  r.layer.set('hi');
+  await r.clock.advance(1500);
+  assert.equal(r.layer.active, false, 'the ttl ran out before synthesis produced audio');
+
+  r.layer.renew();
+  await r.clock.advance(0);
+  assert.equal(r.layer.active, true, 'the reply audio re-shows the words it belongs to');
+  assert.equal(r.shown().at(-1)?.[0], 'cap:320x240:still');
+});
+
+test('a new turn clears the text, so a late reply frame cannot renew it', async () => {
+  const r = rig();
+  r.layer.nextBase(() => buf('still'));
+  r.layer.set('hi');
+  await r.clock.advance(0);
+  r.layer.clear();
+  await r.clock.advance(0);
+
+  r.layer.renew();
+  await r.clock.advance(1000);
+  assert.equal(r.layer.active, false);
+  assert.equal(r.sent.length, 2, 'clear alone repainted; renew added nothing');
 });
 
 test('a renderer that rejects is logged once and gives the frame back', async () => {

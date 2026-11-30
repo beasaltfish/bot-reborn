@@ -8,7 +8,7 @@ import { wrapCaption } from './caption.js';
 import { sizeKey } from '../../core/screens.js';
 
 /** @typedef {import('../pet/frames.js').FramePick} FramePick */
-/** @typedef {{ w: number, h: number }} FrameSize */
+/** @typedef {{ w: number, h: number, round?: boolean }} FrameSize */
 /** @typedef {{ lines: number, maxChars: number }} CaptionLimits */
 
 /** Long enough to read a wrapped reply, short enough to give the dog back. */
@@ -40,22 +40,30 @@ const realAfter = (ms, fn) => {
  *   fps?: number,
  *   log?: (line: string) => void,
  * }} deps
- * @returns {{ nextBase(pick: FramePick): void, set(text: string): void, clear(): void, stop(): void, readonly active: boolean }}
+ * @returns {{ nextBase(pick: FramePick): void, set(text: string): void,
+ *             renew(): void, clear(): void, stop(): void, readonly active: boolean }}
  */
 export function createCaptionLayer({
   screen, sizes, renderer, limits, after = realAfter, ttlMs = TTL_MS, fps = FPS, log = () => {},
 }) {
   /** The animation's current frame: what the band is drawn over. @type {FramePick | null} */
   let base = null;
-  /** The wrapped reply, produced once per set. @type {string[]} */
+  /** The wrapped reply, always the latest one. @type {string[]} */
   let lines = [];
   /** @type {(() => void) | null} */ let cancelTick = null;
   /** @type {(() => void) | null} */ let cancelExpire = null;
   let active = false;
-  /** A render is running: the next tick is skipped rather than queued. */
+  /** The text may come back when its speech finally starts; a new turn clears it. */
+  let renewable = false;
+  /** A batch is running: at most one, and only the latest text waits behind it. */
   let rendering = false;
+  /** A newer text arrived while the previous batch was still drawing. */
+  let pending = false;
   /** Bumped when a render in flight must no longer reach the screen. */
   let generation = 0;
+  /** Solid frames for sizes with no animation, so clear/stop have something to send. */
+  /** @type {Map<string, Buffer>} */ const fallback = new Map();
+  /** @type {Map<string, Promise<Buffer | null>>} */ const fallbackLoading = new Map();
 
   /** One timer, whichever tick most recently asked for the next one. */
   function scheduleTick() {
@@ -71,9 +79,69 @@ export function createCaptionLayer({
     active = false;
   }
 
-  /** The animation's own frame, once: what the screen shows with no band. */
-  function sendBase() {
-    if (base) screen(base);
+  /**
+   * The dark plate a panel with no animation shows. Rendered once per size and
+   * kept: without it, a clear on a body whose size had no frame would send
+   * nothing, and the caption would stay on the glass forever.
+   * @param {FrameSize} size
+   * @returns {Promise<Buffer | null>}
+   */
+  function fallbackFor(size) {
+    const key = sizeKey(size);
+    const done = fallback.get(key);
+    if (done) return Promise.resolve(done);
+    let loading = fallbackLoading.get(key);
+    if (!loading) {
+      loading = renderer.render(null, size, [])
+        .then((jpeg) => {
+          fallback.set(key, jpeg);
+          fallbackLoading.delete(key);
+          return jpeg;
+        })
+        .catch((err) => {
+          fallbackLoading.delete(key);
+          log(`caption: could not draw a fallback frame for ${key}: ${/** @type {Error} */ (err)?.message ?? err}`);
+          return null;
+        });
+      fallbackLoading.set(key, loading);
+    }
+    return loading;
+  }
+
+  /**
+   * Restore one frame per size: the animation's latest, else the fallback.
+   * The all-base case stays synchronous; only a missing size waits for a
+   * fallback to be drawn. `mine` is the generation that asked, so a caption
+   * that started meanwhile is not overwritten by a stale restore.
+   * @param {number} mine
+   */
+  function restore(mine) {
+    /** @type {Map<string, Buffer>} */ const frame = new Map();
+    /** @type {FrameSize[]} */ const missing = [];
+    for (const size of sizes) {
+      const key = sizeKey(size);
+      const jpeg = base?.(key);
+      if (jpeg) frame.set(key, jpeg);
+      else missing.push(size);
+    }
+    if (missing.length === 0) {
+      if (mine === generation) screen((key) => frame.get(key));
+      return;
+    }
+    void Promise.all(missing.map(async (size) => {
+      const jpeg = await fallbackFor(size);
+      if (jpeg) frame.set(sizeKey(size), jpeg);
+    })).then(() => {
+      if (mine !== generation) return;
+      screen((key) => frame.get(key));
+    });
+  }
+
+  /** Start the latest text once the batch in flight has ended. */
+  function startPending() {
+    if (!pending) return;
+    pending = false;
+    if (active) void tick();
   }
 
   /** @param {string} text */
@@ -82,26 +150,74 @@ export function createCaptionLayer({
     // A frame of the previous text must not land after this one started.
     generation += 1;
     stopTimers();
-    rendering = false;
     active = true;
-    cancelExpire = after(ttlMs, () => { cancelExpire = null; clear(); });
+    renewable = true;
+    cancelExpire = after(ttlMs, expire);
+    if (rendering) {
+      // One batch at a time: only the last text is remembered, and it starts
+      // when the current batch finishes. A middle text is dropped unrendered.
+      pending = true;
+      return;
+    }
+    pending = false;
     void tick();
   }
 
+  /** Give the screen back, but remember the text: speech may still start. */
+  function expire() {
+    if (!active) return;
+    stopTimers();
+    const mine = ++generation;
+    pending = false;
+    restore(mine);
+  }
+
+  /**
+   * Restart the time a caption stays up. Speech synthesis can take longer than
+   * the TTL before the first frame of audio is queued; renewing at that moment
+   * gives the words the same time to be read as a reply with instant audio. If
+   * the band already came down, the same text is shown again — unless a new
+   * turn cleared it, which is what `renewable` distinguishes.
+   */
+  function renew() {
+    if (!active) {
+      if (!renewable || lines.length === 0) return;
+      generation += 1;
+      active = true;
+      cancelExpire = after(ttlMs, expire);
+      pending = false;
+      void tick();
+      return;
+    }
+    cancelExpire?.();
+    cancelExpire = after(ttlMs, expire);
+  }
+
   function clear() {
+    // A turn begins with no caption, whether or not the last one is still up.
+    // The text must not be renewable after this, or a late reply frame from the
+    // previous turn would put it back on the screen.
+    renewable = false;
     // Nothing is up: the animator already owns the screen. A Brain that clears
     // after every turn must not repaint a raw frame over it.
     if (!active) return;
     stopTimers();
-    generation += 1;
-    rendering = false;
-    sendBase();
+    const mine = ++generation;
+    pending = false;
+    restore(mine);
   }
 
+  /**
+   * The body left, but its screen socket can outlive it. Send one frame back
+   * itself — the animation's last frame, or the fallback — instead of leaving
+   * the caption frozen on a screen nobody is animating any more.
+   */
   function stop() {
     stopTimers();
-    generation += 1;
-    rendering = false;
+    renewable = false;
+    const mine = ++generation;
+    pending = false;
+    restore(mine);
   }
 
   async function tick() {
@@ -115,21 +231,34 @@ export function createCaptionLayer({
     const mine = generation;
     const basePick = base;
     /** @type {Map<string, Buffer>} */ const drawn = new Map();
-    try {
-      await Promise.all(sizes.map(async (size) => {
-        const jpeg = await renderer.render(basePick ? basePick(sizeKey(size)) ?? null : null, size, lines);
-        drawn.set(sizeKey(size), jpeg);
-      }));
-    } catch (err) {
-      if (mine !== generation) return;
+    // allSettled, not all: a failed size must not mark the batch done while
+    // another size is still drawing, or the queued text would start a second
+    // batch beside it.
+    const results = await Promise.allSettled(sizes.map(async (size) => {
+      const jpeg = await renderer.render(basePick ? basePick(sizeKey(size)) ?? null : null, size, lines);
+      drawn.set(sizeKey(size), jpeg);
+    }));
+    const failed = results.find((result) => result.status === 'rejected');
+    if (failed) {
+      if (mine !== generation) {
+        // A newer text is waiting; this failure belongs to the text it replaced.
+        rendering = false;
+        startPending();
+        return;
+      }
       rendering = false;
+      const reason = /** @type {PromiseRejectedResult} */ (failed).reason;
       // A frame sharp cannot draw is not worth retrying every tick: say it
       // once and give the screen back to the animation.
-      log(`caption: ${/** @type {Error} */ (err)?.message ?? err}`);
+      log(`caption: ${/** @type {Error} */ (reason)?.message ?? reason}`);
       clear();
       return;
     }
-    if (mine !== generation) return;
+    if (mine !== generation) {
+      rendering = false;
+      startPending();
+      return;
+    }
     rendering = false;
     screen((key) => drawn.get(key) ?? basePick?.(key));
     scheduleTick();
@@ -139,6 +268,7 @@ export function createCaptionLayer({
     /** Remember the animation's latest frame. Never sends: the caller does. */
     nextBase(pick) { base = pick; },
     set,
+    renew,
     clear,
     stop,
     get active() { return active; },
