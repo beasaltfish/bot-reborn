@@ -166,7 +166,7 @@ export function startRobot(conn, deps) {
     // What the reply is shown as, for a body with a caption (stage 2 §5.6).
     // No layer — no screen, no caption declared — leaves it inert.
     ...(captionLayer
-      ? { caption: (/** @type {string} */ text) => (text ? captionLayer.set(text) : captionLayer.clear()) }
+      ? { caption: (/** @type {string | null} */ text) => (text ? captionLayer.set(text) : captionLayer.clear()) }
       : {}),
   });
   session.attach(brain);

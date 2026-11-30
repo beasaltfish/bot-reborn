@@ -477,8 +477,11 @@ const POINT_ARM = {
   run: [{ command: 'point', args: { angle: '$angle' } }],
 };
 
-/** @param {{ id?: string, actions?: any[], reply?: any, gateMotion?: boolean, reflex?: any, holdSound?: boolean, commands?: any[] | null, resources?: any[] }} [opts] */
-function brainHarness({ id = 'toy', actions, reply, gateMotion = false, reflex = null, holdSound = false,
+/** @param {{ id?: string, actions?: any[], reply?: any, replyMode?: 'tts' | 'clips', display?: any,
+ *   caption?: (text: string | null) => void, gateMotion?: boolean, reflex?: any, holdSound?: boolean,
+ *   commands?: any[] | null, resources?: any[] }} [opts] */
+function brainHarness({ id = 'toy', actions, reply, replyMode, display, caption,
+  gateMotion = false, reflex = null, holdSound = false,
   commands = null, resources = pointResources } = {}) {
   /** @type {any[]} */
   const events = [];
@@ -545,11 +548,15 @@ function brainHarness({ id = 'toy', actions, reply, gateMotion = false, reflex =
     soundGates.push(gate);
     await gate.promise;
   };
-  /** @type {{ lang: 'en' | 'zh', replyLang: 'en' | 'zh' | null, bargeIn: boolean, body: { id: string, actions?: any[] } }} */
+  /** @type {{ lang: 'en' | 'zh', replyLang: 'en' | 'zh' | null, bargeIn: boolean, reply?: 'tts' | 'clips',
+   *   body: { id: string, actions?: any[], display?: any } }} */
   const config = { lang: 'zh', replyLang: null, bargeIn: true, body: { id } };
   // A body of one's own: its actions replace the template's, exactly as the
   // admin writes them (config.body.actions).
   if (actions) config.body.actions = actions;
+  // A display override travels the way the admin saves it: on `config.body`.
+  if (display) config.body.display = display;
+  if (replyMode) config.reply = replyMode;
   // A plugin body is registered by id, the way the loader does it: commands and
   // resources live on the body, so `resolveBody` has to find it there.
   if (commands) {
@@ -571,6 +578,7 @@ function brainHarness({ id = 'toy', actions, reply, gateMotion = false, reflex =
       onReplyLangChange: (lang) => langChanges.push(lang),
       onFault: (part, err) => faults.push([part, err.message]),
       trace: (line) => traced.push(line),
+      ...(caption ? { caption } : {}),
     }) };
 }
 
@@ -1660,6 +1668,97 @@ test('a tarot reader switched to clips loses its own spoken line', () => {
 test('tarot still has no language tool', () => {
   const tools = toolsOf(resolveBody('tarot'), 'tts');
   assert.equal(tools.some((tool) => tool.function.name === 'set_reply_language'), false);
+});
+
+// --- Caption (stage 2 §5.6) ------------------------------------------------
+
+/** What a body with a captioned screen declares. */
+const CAPTION = { anims: 'pet', caption: { lines: 2, maxChars: 40 } };
+
+test('a captioned clips reply is told its words appear on the screen', () => {
+  const prompt = buildSystemPrompt({
+    replyLang: null, reply: 'clips', caption: true, body: resolveBody('pet'),
+  });
+  assert.match(prompt, /- You are not heard; your words appear on the screen\./);
+  assert.doesNotMatch(prompt, /Never write words/);
+  assert.doesNotMatch(prompt, /Nobody will hear them/);
+});
+
+test('caption defaults to false, so the clips rule is the frozen one', () => {
+  const prompt = buildSystemPrompt({
+    replyLang: null, reply: 'clips', caption: false, body: resolveBody('pet'),
+  });
+  assert.match(prompt, /- Never write words\. Nobody will hear them\./);
+  assert.doesNotMatch(prompt, /words appear on the screen/);
+});
+
+test('the brain passes caption only when the body can show one', async () => {
+  const captioned = brainHarness({ id: 'pet', display: CAPTION, reply: say('Wag.') });
+  await captioned.brain.handle('hello');
+  assert.match(captioned.llm.calls[0].messages[0].content, /words appear on the screen/);
+  assert.doesNotMatch(captioned.llm.calls[0].messages[0].content, /Never write words/);
+
+  const plain = brainHarness({ id: 'pet', reply: say('Wag.') });
+  await plain.brain.handle('hello');
+  assert.match(plain.llm.calls[0].messages[0].content, /Never write words/);
+});
+
+test('a caption receives the spoken reply, after the turn clears it', async () => {
+  /** @type {Array<string | null>} */ const seen = [];
+  const h = brainHarness({
+    id: 'pet', replyMode: 'tts', display: CAPTION, caption: (text) => seen.push(text),
+    reply: say('Hello from the screen.'),
+  });
+  await h.brain.handle('hello');
+  assert.deepEqual(seen, [null, 'Hello from the screen.']);
+});
+
+test('a caption receives a clips reply too, before the turn goes silent', async () => {
+  /** @type {Array<string | null>} */ const seen = [];
+  const h = brainHarness({
+    id: 'pet', display: CAPTION, caption: (text) => seen.push(text), reply: say('Wag wag.'),
+  });
+  await h.brain.handle('hello');
+  assert.deepEqual(seen, [null, 'Wag wag.']);
+  assert.deepEqual(h.events, [], 'a clips reply is not spoken');
+});
+
+test('a new turn clears the caption before it asks the model', async () => {
+  /** @type {Array<string | null>} */ const seen = [];
+  const h = brainHarness({
+    id: 'pet', display: CAPTION, caption: (text) => seen.push(text),
+    reply: (/** @type {number} */ n) => say(n === 1 ? 'First.' : 'Second.'),
+  });
+  await h.brain.handle('one');
+  await h.brain.handle('two');
+  assert.deepEqual(seen, [null, 'First.', null, 'Second.']);
+});
+
+test('an empty reply is not shown', async () => {
+  /** @type {Array<string | null>} */ const seen = [];
+  const h = brainHarness({
+    id: 'pet', display: CAPTION, caption: (text) => seen.push(text), reply: say(''),
+  });
+  await h.brain.handle('hello');
+  assert.deepEqual(seen, [null]);
+});
+
+test('a body without a screen never writes a reply to the caption', async () => {
+  /** @type {Array<string | null>} */ const seen = [];
+  const h = brainHarness({
+    id: 'none', display: CAPTION, caption: (text) => seen.push(text), reply: say('Spoken.'),
+  });
+  await h.brain.handle('hello');
+  assert.deepEqual(seen, [null], 'the turn clears the old text; the reply is not written');
+});
+
+test('a screen without a caption declared never writes a reply', async () => {
+  /** @type {Array<string | null>} */ const seen = [];
+  const h = brainHarness({
+    id: 'pet', display: { anims: 'pet' }, caption: (text) => seen.push(text), reply: say('Wag.'),
+  });
+  await h.brain.handle('hello');
+  assert.deepEqual(seen, [null]);
 });
 
 test('the prompt is the body\'s constraints, not a branch on its id', () => {

@@ -186,7 +186,7 @@ test('clear while no caption is up sends nothing', async () => {
 
 /** A renderer that holds both sizes until the test lets them go. */
 function heldRenderer() {
-  /** @type {((jpeg: Buffer) => void)[]} */ const releases = [];
+  /** @type {(() => void)[]} */ const releases = [];
   /** @type {{ w: number, h: number }[]} */ const rendered = [];
   return {
     releases,
