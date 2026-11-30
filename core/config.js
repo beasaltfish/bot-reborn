@@ -80,6 +80,10 @@ const isPlain = (/** @type {unknown} */ v) => typeof v === 'object' && v !== nul
 const isStringList = (/** @type {unknown} */ v) =>
   Array.isArray(v) && v.every((item) => typeof item === 'string');
 
+/** A list of records — the only thing `resolveBody` can read a field from. */
+const isObjectList = (/** @type {unknown} */ v) =>
+  Array.isArray(v) && v.every((item) => isPlain(item));
+
 /**
  * The configurable half of a body, copied key by key and only when the shape
  * allows it. Never invent a key: an absent one means "follow the template",
@@ -96,7 +100,9 @@ const isStringList = (/** @type {unknown} */ v) =>
  * load. `prompts.voice` is read in `loadConfig`, because a persona is the
  * character's, not the body's; a malformed `prompts` costs the whole key, as
  * it always did. `display: null` is kept: it is how the page removes an
- * override, and an absent key would mean "inherit" instead.
+ * override, and an absent key would mean "inherit" instead. `tools` and
+ * `triggers` are checked entry by entry, because `resolveBody` reads a field
+ * from each one, and a single `null` would throw on the connect path.
  * @param {any} p
  * @returns {BodyPatch}
  */
@@ -106,7 +112,12 @@ function patchOf(p) {
   if (typeof p.template === 'string') patch.template = p.template;
   if (isPlain(p.label)) patch.label = p.label;
   const tools = p.tools !== undefined ? p.tools : p.actions;
-  if (Array.isArray(tools)) patch.tools = tools;
+  // A list `resolveBody` cannot read — `tools: [null]` is what a hand edit
+  // leaves — is dropped here rather than handed on: every consumer calls
+  // `resolveBody` without a guard, so one bad entry would throw inside the
+  // robot at hello and take the brain down. The template's tools apply
+  // instead, and `bodyProblem` still refuses the list when a person writes it.
+  if (isObjectList(tools)) patch.tools = tools;
   if (isStringList(p.extraConstraints)) patch.extraConstraints = p.extraConstraints;
   // The migration's own replacement, written by the next save. Reading it is
   // what makes load → save → load keep the facts instead of reverting to the
@@ -120,7 +131,9 @@ function patchOf(p) {
   // as it is: dropping it would re-inherit the template's display on the next
   // read, and the removal would undo itself.
   if (p.display === null || isPlain(p.display)) patch.display = p.display;
-  if (Array.isArray(p.triggers)) patch.triggers = p.triggers;
+  // The same guard as `tools`: `resolveBody` reads `t.action` from every entry,
+  // so a `[null]` here would throw on the connect path too.
+  if (isObjectList(p.triggers)) patch.triggers = p.triggers;
   return patch;
 }
 

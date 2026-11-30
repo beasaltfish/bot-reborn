@@ -101,10 +101,11 @@ import { DEFAULT_PERSONA } from './persona.js';
  */
 /**
  * The rest of `config.body`, as written by a person: which template it came
- * from, what to call it, and whatever they replaced. `null` on a list is how
- * the admin removes an override: a PATCH merges and cannot drop a key, so it
- * sends null, which reads exactly as absent here and is dropped on the next
- * load by `core/config.js`.
+ * from, what to call it, and whatever they replaced. `null` is how the admin
+ * removes an override: a PATCH merges and cannot drop a key, so it sends null.
+ * `tools: null` reads exactly as absent and is dropped on the next load by
+ * `core/config.js`; `display: null` is kept, because an absent display would
+ * mean "inherit the template's" and the removal would undo itself.
  *
  * `constraints` is the old replacement semantics (one body's rules replacing
  * the preset's); `extraConstraints` is the character's own list, appended to

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { CONFIG_KEY, STICKY, REFLEX_TOOLS, defaultConfig, loadConfig, saveConfig, resetSticky, layerReady,
   reflexReady, reflexMissing, normalizeReflex, DEFAULT_STATE } from '../core/config.js';
-import { buildSystemPrompt } from '../core/brain.js';
+import { buildSystemPrompt, toolsOf } from '../core/brain.js';
 import { TEMPLATES, registerPlugins, resolveBody } from '../core/bodies.js';
 
 /** A localStorage stand-in. The real one is not available in node, and every
@@ -333,18 +333,36 @@ test('a stored display: null removes the template\'s display, it does not re-inh
   assert.equal(resolved.display, undefined, 'the tarot screen is not inherited');
 });
 
-test('a malformed tools entry does not make the character disappear', () => {
-  // `resolveBody` reads each tool's name, so `tools: [null]` throws there. A
-  // character file with one bad entry is `bodyProblem`'s to refuse when the
-  // body is written; load keeps the file it read, with the preset's reply, or
-  // one hand edit would cost the persona, the body and every layer setting.
+test('a malformed tools entry is dropped on read, so it cannot crash the brain', () => {
+  // `resolveBody` reads each tool's name, so `tools: [null]` throws there — and
+  // every consumer (the robot at hello, the admin's list) calls it without a
+  // guard. A hand-edited file must not take the brain down: the bad list is
+  // dropped here and the template's tools apply. Refusing it stays
+  // `bodyProblem`'s job when a person writes the body.
   const c = loadConfig(fakeStorage({ [CONFIG_KEY]: JSON.stringify({
     body: { id: 'pet', tools: [null] }, persona: 'Mine.',
   }) }));
   assert.equal(c.body.id, 'pet');
-  assert.deepEqual(c.body.tools, [null], 'kept as written for bodyProblem to refuse');
+  assert.equal('tools' in c.body, false, 'the corrupt list is not handed on');
   assert.equal(c.persona, 'Mine.');
   assert.equal(c.reply, 'clips');
+  // What the consumers actually do with it: resolve, then offer the tools.
+  const body = resolveBody(c.body.id, c.body);
+  assert.doesNotThrow(() => resolveBody(c.body.id, c.body));
+  assert.deepEqual(body.actions.map((a) => a.name), ['pose', 'play_sound'], 'the pet\'s own tools');
+  assert.doesNotThrow(() => toolsOf(body));
+  assert.deepEqual(toolsOf(body).map((tool) => tool.function.name), ['pose', 'play_sound']);
+  assert.doesNotThrow(() => buildSystemPrompt({ replyLang: null, body }));
+});
+
+test('a malformed trigger entry is dropped on read too', () => {
+  // The same throw: `resolveBody` filters triggers by `t.action`.
+  const c = loadConfig(fakeStorage({ [CONFIG_KEY]: JSON.stringify({
+    body: { id: 'toy', triggers: [null] },
+  }) }));
+  assert.equal('triggers' in c.body, false);
+  assert.doesNotThrow(() => resolveBody(c.body.id, c.body));
+  assert.equal('tools' in c.body, false);
 });
 
 test('a constraints replacement survives a save and a load', () => {
