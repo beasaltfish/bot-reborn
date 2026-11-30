@@ -4,6 +4,7 @@ import { CONFIG_KEY, STICKY, REFLEX_TOOLS, defaultConfig, loadConfig, saveConfig
   reflexReady, reflexMissing, normalizeReflex, DEFAULT_STATE } from '../core/config.js';
 import { buildSystemPrompt, toolsOf } from '../core/brain.js';
 import { TEMPLATES, registerPlugins, resolveBody } from '../core/bodies.js';
+import { switchBody } from '../core/body-switch.js';
 
 /** A localStorage stand-in. The real one is not available in node, and every
  * function under test takes it as a parameter for exactly this reason. */
@@ -636,6 +637,18 @@ test('the page\'s "use the template" sends null, which reads as inherited', () =
   assert.equal('tools' in renamed.body, false);
   assert.deepEqual(resolveBody(renamed.body.id, renamed.body).actions.map((a) => a.name),
     ['move', 'cruise', 'stop', 'play_sound']);
+});
+
+test('a switch to a template is not undone by a stale actions list on disk', () => {
+  // The page's switch writes `tools: null`; a PATCH merge can leave the old
+  // `actions` array beside it. The null is the key's answer, so the template's
+  // own tools apply rather than the list the character is leaving behind.
+  const stale = { name: 'stop', label: { en: 'Stop', zh: '停' }, say: 'Stop.', run: [{ verb: 'halt' }] };
+  const { body } = switchBody({ id: 'none', template: 'none' }, 'pet', [], (id) => id === 'none' || id === 'pet', () => null);
+  const c = loadConfig(fakeStorage({ [CONFIG_KEY]: JSON.stringify({ body: { ...body, actions: [stale] } }) }));
+  assert.equal('tools' in c.body, false);
+  assert.equal('actions' in c.body, false);
+  assert.deepEqual(resolveBody(c.body.id, c.body).actions.map((a) => a.name), ['pose', 'play_sound']);
 });
 
 test('a body that carries tools is kept as written, id included', () => {

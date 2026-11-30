@@ -74,11 +74,17 @@ test('a body with nothing to carry writes an empty list, never null', () => {
   assert.notEqual(out.body.tools, null);
 });
 
-test('a legacy prompts key is not written back', () => {
-  const patch = { id: 'my-dog', template: 'pet', tools: [a('sit')], prompts: { rules: ['short'] } };
+test('a legacy prompts key does not survive adoption', () => {
+  registerPlugins({ 'led-module': ledBody() });
+  const patch = { id: 'my-dog', template: 'pet', tools: [a('sit')], prompts: { rules: ['old rule'] } };
   const out = adoptModule(patch, 'led-module', patch.tools, [], (id) => id === 'pet', () => null);
-  assert.equal(Object.hasOwn(out.body, 'prompts'), false);
-  assert.equal(Object.hasOwn(out.body, 'actions'), false);
+  // The old words are the body the character is leaving: the resolved body
+  // must carry the module's constraints, not the patch's stale prompts.
+  const resolved = resolveBody('led-module', out.body);
+  assert.deepEqual(resolved.constraints, ledBody().constraints);
+  assert.equal(resolved.constraints.includes('old rule'), false);
+  assert.equal('prompts' in out.body, false);
+  registerPlugins({});
 });
 
 test('every other current tool survives, in its own order', () => {
@@ -142,6 +148,8 @@ const accepts = (/** @type {any} */ body) => (/** @type {any[]} */ actions) => {
 test('switching to a template writes null tools, so its own tools apply', () => {
   const out = switchBody({ id: 'none', template: 'none' }, 'pet', [], only('none', 'pet'), accepts(TEMPLATES.pet));
   assert.deepEqual(out.body, { id: 'pet', template: 'pet', tools: null });
+  // The old spelling of the key is never written back.
+  assert.equal(Object.hasOwn(out.body, 'actions'), false);
   assert.deepEqual(out.dropped, []);
   // Null inherits; an empty list would give the pet no pose to make.
   assert.deepEqual(resolveBody('pet', out.body).actions.map((x) => x.name), ['pose', 'play_sound']);
