@@ -1,5 +1,7 @@
 // The bench half of a body, edited in the admin: a pin number and the examples
 // the model reads. A save always writes a new body, never over one that exists.
+// What it writes is the v2 manifest: `hardware` and `tools` sections, with the
+// fields this form does not edit kept as they came in.
 
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { render, screen } from '@testing-library/react';
@@ -19,7 +21,7 @@ const wired = () => ({
   wiring: { links: [{ a: 'esp:GPIO5', b: 'led:A' }] },
 });
 
-const renderEditor = (over: Partial<ReturnType<typeof wired>> = {}) => {
+const renderEditor = (over: Partial<ReturnType<typeof wired>> & Record<string, unknown> = {}) => {
   const body = { ...wired(), ...over };
   render(
     <BodyManifestEditor
@@ -34,13 +36,15 @@ const renderEditor = (over: Partial<ReturnType<typeof wired>> = {}) => {
   return body;
 };
 
+const sent = () => JSON.parse((globalThis.fetch as any).mock.calls[0][1].body);
+
 beforeEach(() => {
   registerPlugins({});
   globalThis.fetch = vi.fn(async () => ({ ok: true, json: async () => ({ id: 'bench-led' }) })) as any;
 });
 
 describe('BodyManifestEditor', () => {
-  it('saves the pins and the examples as a new body', async () => {
+  it('saves the pins and the examples as hardware and tools sections', async () => {
     renderEditor();
     await userEvent.click(screen.getByText(/Pins and examples of led-module/));
     await userEvent.type(screen.getByLabelText(/Save as/), 'bench-led');
@@ -48,11 +52,39 @@ describe('BodyManifestEditor', () => {
     await userEvent.type(screen.getByLabelText(/gpio \(led\)/), '6');
     await userEvent.click(screen.getByRole('button', { name: 'Save as a new body' }));
     expect(globalThis.fetch).toHaveBeenCalledWith('/api/bodies/save', expect.objectContaining({ method: 'POST' }));
-    const sent = JSON.parse((globalThis.fetch as any).mock.calls[0][1].body);
-    expect(sent.resources[0].gpio).toBe(6);
-    expect(sent.examples).toHaveLength(1);
-    expect(sent.id).toBe('bench-led');
+    const body = sent();
+    expect(body.hardware.resources[0].gpio).toBe(6);
+    expect(body.tools.examples).toHaveLength(1);
+    expect(body.tools.commands).toHaveLength(1);
+    expect(body.id).toBe('bench-led');
+    expect(body.parts).toEqual(['esp32', 'led-5mm']);
+    // The flat v1 spellings are the server's to fold, not the page's to write.
+    expect(body.resources).toBeUndefined();
+    expect(body.examples).toBeUndefined();
+    expect(body.commands).toBeUndefined();
     expect(await screen.findByText(/Saved as bench-led/)).toBeInTheDocument();
+  });
+
+  it('keeps the fields this form does not edit', async () => {
+    renderEditor({
+      note: { en: 'On the bench.', zh: '在台子上。' },
+      display: { anims: 'led' },
+      constraints: ['The LED is on GPIO5.'],
+      // A key no stage of this form knows yet belongs to whoever wrote it.
+      vendor: { board: 'acme' },
+    });
+    await userEvent.click(screen.getByText(/Pins and examples of led-module/));
+    await userEvent.type(screen.getByLabelText(/Save as/), 'bench-led');
+    await userEvent.click(screen.getByRole('button', { name: 'Save as a new body' }));
+    const body = sent();
+    expect(body.note).toEqual({ en: 'On the bench.', zh: '在台子上。' });
+    expect(body.display).toEqual({ anims: 'led' });
+    expect(body.constraints).toEqual(['The LED is on GPIO5.']);
+    expect(body.vendor).toEqual({ board: 'acme' });
+    expect(body.wiring).toEqual({ links: [{ a: 'esp:GPIO5', b: 'led:A' }] });
+    // Capabilities, ways and channels travel inside the hardware section.
+    expect(body.hardware.capabilities).toEqual(TEMPLATES.none.capabilities);
+    expect(body.hardware.ways).toEqual(TEMPLATES.none.ways);
   });
 
   it('says why a body with no example action cannot be saved', async () => {
@@ -78,8 +110,8 @@ describe('a moved pin', () => {
     await userEvent.clear(screen.getByLabelText(/gpio \(led\)/));
     await userEvent.type(screen.getByLabelText(/gpio \(led\)/), '6');
     await userEvent.click(screen.getByRole('button', { name: 'Save as a new body' }));
-    const sent = JSON.parse((globalThis.fetch as any).mock.calls[0][1].body);
-    expect(sent.wiring.links[0].a).toBe('esp:GPIO6');
-    expect(sent.resources[0].gpio).toBe(6);
+    const body = sent();
+    expect(body.wiring.links[0].a).toBe('esp:GPIO6');
+    expect(body.hardware.resources[0].gpio).toBe(6);
   });
 });

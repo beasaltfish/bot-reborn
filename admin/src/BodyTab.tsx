@@ -42,12 +42,38 @@ const NEED: Record<string, Key> = {
 /** One plugin body as the brain lists it: enough to build the same body here,
  * so `resolveBody` and `bodyById` agree with the brain about a plugin id. The
  * card has no ways or artwork of its own: a plugin hears and speaks like a
- * bare board, and adds commands. */
+ * bare board, and adds commands. The bench half travels too, because the
+ * manifest editor saves it back. */
 interface PluginBody {
   id: string;
   label: { en: string; zh: string };
   commands: NonNullable<Body['commands']>;
   resources: NonNullable<Body['resources']>;
+  parts: string[];
+  examples: BodyAction[];
+  wiring?: Body['wiring'];
+  note?: Body['note'];
+}
+
+/** The string entries of a list from the brain, and nothing else. */
+const strings = (value: unknown): string[] => (
+  Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === 'string') : []
+);
+
+/** A label both languages carry, or null for a row that has neither. */
+function text(value: unknown): { en: string; zh: string } | null {
+  if (!value || typeof value !== 'object') return null;
+  const row = value as { en?: unknown; zh?: unknown };
+  return typeof row.en === 'string' && typeof row.zh === 'string'
+    ? { en: row.en, zh: row.zh }
+    : null;
+}
+
+/** The bench wiring a row carries, or undefined for none. */
+function wiringOf(value: unknown): Body['wiring'] | undefined {
+  if (!value || typeof value !== 'object') return undefined;
+  const links = (value as { links?: unknown }).links;
+  return Array.isArray(links) ? (value as Body['wiring']) : undefined;
 }
 
 /**
@@ -60,8 +86,8 @@ function asPlugin(value: unknown): PluginBody | null {
   if (!value || typeof value !== 'object') return null;
   const row = value as Record<string, unknown>;
   if (typeof row.id !== 'string' || row.id === '') return null;
-  const label = row.label as { en?: unknown; zh?: unknown } | undefined;
-  if (!label || typeof label.en !== 'string' || typeof label.zh !== 'string') return null;
+  const label = text(row.label);
+  if (!label) return null;
   /** @param {unknown} entry */
   const named = (entry: unknown) => Boolean(entry)
     && typeof entry === 'object'
@@ -69,18 +95,27 @@ function asPlugin(value: unknown): PluginBody | null {
   const { commands, resources } = row;
   if (!Array.isArray(commands) || !commands.every(named)) return null;
   if (!Array.isArray(resources) || !resources.every(named)) return null;
+  const wiring = wiringOf(row.wiring);
+  const note = text(row.note);
   return {
     id: row.id,
-    label: { en: label.en, zh: label.zh },
+    label,
     commands: commands as PluginBody['commands'],
     resources: resources as PluginBody['resources'],
+    parts: strings(row.parts),
+    examples: Array.isArray(row.examples) && row.examples.every(named)
+      ? row.examples as BodyAction[]
+      : [],
+    ...(wiring ? { wiring } : {}),
+    ...(note ? { note: note as Body['note'] } : {}),
   };
 }
 
 /**
  * The body the brain built from the manifest: voice-only plus the plugin's own
- * id, label, commands and pins. `template` names the plugin itself, so
- * `resolveBody` lands on this row rather than on a template's.
+ * id, label, commands, pins, examples and the bench's wiring and note.
+ * `template` names the plugin itself, so `resolveBody` lands on this row rather
+ * than on a template's.
  * @param {PluginBody} p @returns {Body}
  */
 function pluginBody(p: PluginBody): Body {
@@ -91,6 +126,10 @@ function pluginBody(p: PluginBody): Body {
     label: { ...p.label },
     commands: p.commands,
     resources: p.resources,
+    parts: p.parts,
+    actions: p.examples,
+    ...(p.wiring ? { wiring: structuredClone(p.wiring) } : {}),
+    ...(p.note ? { note: { ...p.note } } : {}),
   };
 }
 
@@ -104,11 +143,6 @@ interface Module {
   examples: BodyAction[];
   commands: string[];
 }
-
-/** The string entries of a list from the brain, and nothing else. */
-const strings = (value: unknown): string[] => (
-  Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === 'string') : []
-);
 
 /** One module, if it has what a card needs; a bad row is skipped, not fatal. */
 function asModule(value: unknown): Module | null {
@@ -164,7 +198,7 @@ export function BodyTab({ detail, update }: { detail: Detail; update(p: Patch): 
   const [notice, setNotice] = useState<{ text: string; cleared: boolean } | null>(null);
   // A dry run is a bench tool: it moves nothing and shows nothing, and next to
   // four real bodies it reads as a fifth one. `?bench` brings it back for the
-  // person editing prompts without hardware — and it is always shown when it is
+  // person trying a body without hardware — and it is always shown when it is
   // already the choice, or the card would vanish from under them.
   const bench = new URLSearchParams(window.location.search).has('bench');
   const bodies = Object.values(TEMPLATES);
@@ -307,10 +341,12 @@ export function BodyTab({ detail, update }: { detail: Detail; update(p: Patch): 
    * written one would be offered to the model and then refused by the hardware.
    */
   const adopt = (id: string, examples: BodyAction[]) => {
-    // Only the character's own actions are carried: what it merely inherited
+    // Only the character's own tools are carried: what it merely inherited
     // belongs to the template it is leaving. The panel says so in words, because
     // a dropped `draw_card` would otherwise leave no trace in this list.
-    const current = Array.isArray(patch.actions) ? patch.actions : [];
+    // `actions` is the old key for the same list.
+    const own = patch.tools ?? patch.actions;
+    const current = Array.isArray(own) ? own : [];
     const moduleBody = bodyById(id) ?? resolveBody(id, { template: id });
     /** `bodyProblem` for the module body carrying these actions; triggers are
      * judged against the actions that survived, as `resolveBody` reads them. */
@@ -374,13 +410,13 @@ export function BodyTab({ detail, update }: { detail: Detail; update(p: Patch): 
       update({ config: { body: follow(next) } });
       return;
     }
-    // A switch drops what the new body cannot carry: the actions it wrote and
-    // the triggers that may name them. It never drops a prompts override —
-    // those are the person's words, not the body's — so if the prompt is the
-    // reason the merge is refused, the switch is refused too rather than
-    // taking the actions with it and leaving the body just as broken.
-    const dropped = Array.isArray(patch.actions)
-      ? { ...follow(next), actions: null, triggers: null }
+    // A switch drops what the new body cannot carry: the tools it wrote and the
+    // triggers that may name them. Nothing else follows the character across —
+    // the persona and the reply are the Basic tab's, and the old `prompts` key
+    // is read by the brain on load rather than re-sent by this page.
+    const own = patch.tools ?? patch.actions;
+    const dropped = Array.isArray(own)
+      ? { ...follow(next), tools: null, triggers: null }
       : patch.triggers !== undefined
         ? { ...follow(next), triggers: null }
         : follow(next);

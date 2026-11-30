@@ -3,6 +3,11 @@
 // body, never over one that exists — an installed module is the repository's
 // copy of the truth, and an edit of it belongs under a new name.
 //
+// The save is the v2 manifest: `hardware` and `tools` sections, which is what
+// `/api/bodies/save` normalizes and writes. A field this form does not edit —
+// the constraints, the display, the behaviors, the note, or anything a later
+// stage adds — travels back as it came in: a save is an edit, not a rewrite.
+//
 // Deliberately not a wiring editor: the ends of a bench wire are holes, not
 // pins, so a pin change is a number in this table, not a drag on the canvas.
 import { useState } from 'react';
@@ -13,16 +18,33 @@ import type { BodyAction } from './types';
 type Body = import('../../core/bodies.js').Body;
 type Resource = { kind?: string, name: string, gpio?: number, direction?: string, safe?: number };
 
-/** The manifest a save writes: what the brain runs plus what a person reads. */
-type Manifest = {
+/** The fields a resolved body carries that are sections or page-only: they are
+ * written by this form, or not at all, so they never reach the top level. */
+const RESOLVED_ONLY = new Set([
+  'id', 'label', 'parts',
+  'capabilities', 'ways', 'channels', 'resources',
+  'actions', 'commands', 'triggers',
+  'preview', 'hidden', 'fixedTools', 'template',
+]);
+
+/** The manifest a save writes: the v2 sections plus what a person reads. */
+type Manifest = Record<string, any> & {
   id: string,
   label: { en: string, zh: string },
   parts: string[],
-  resources: Resource[],
-  commands: any[],
-  examples: BodyAction[],
+  hardware: { capabilities: string[], ways: unknown[], channels: string[], resources: Resource[] },
+  tools: { commands: any[], examples: BodyAction[], triggers?: unknown },
   wiring?: any,
 };
+
+/** Everything the form does not edit, so a save keeps it. */
+function unedited(body: Body): Record<string, any> {
+  const kept: Record<string, any> = {};
+  for (const [key, value] of Object.entries(body)) {
+    if (!RESOLVED_ONLY.has(key)) kept[key] = value;
+  }
+  return kept;
+}
 
 /**
  * @param {{ body: Body, resources: Resource[], commands: any[], actions: BodyAction[], wiring?: any, parts: string[] }} props
@@ -81,12 +103,24 @@ export function BodyManifestEditor({ body, resources, commands, actions, wiring,
     if (id.trim() === '') { setFailure(t('manifestNeedsId')); return; }
     if (examples.length === 0) { setFailure(t('manifestNeedsExample')); return; }
     const manifest: Manifest = {
+      ...unedited(body),
       id: id.trim(),
       label: { en: labelOf(body, 'en'), zh: labelOf(body, 'zh') },
       parts: [...parts],
-      resources: pins,
-      commands,
-      examples,
+      // The section the form does edit, plus the abilities and channels that
+      // travel with it. A manifest that named no hardware would read as the
+      // voice-only shape, which is a different body than the one on the bench.
+      hardware: {
+        capabilities: structuredClone(body.capabilities),
+        ways: structuredClone(body.ways),
+        channels: structuredClone(body.channels),
+        resources: pins,
+      },
+      tools: {
+        ...(body.triggers ? { triggers: structuredClone(body.triggers) } : {}),
+        commands,
+        examples,
+      },
       ...(wiring ? { wiring: wiringFor() } : {}),
     };
     setBusy(true);

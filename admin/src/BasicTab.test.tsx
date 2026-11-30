@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { BasicTab } from './BasicTab';
 import type { Detail } from './types';
@@ -37,5 +37,33 @@ describe('BasicTab', () => {
     renderTab();
     expect(screen.getByLabelText('Name')).toHaveValue('A');
     expect(screen.getByRole('button', { name: 'New pairing code' })).toBeInTheDocument();
+  });
+
+  it('edits the reply mode and says what each one means', () => {
+    const update = vi.fn();
+    render(<BasicTab detail={detail()} update={update} onToken={vi.fn()} />);
+    const select = screen.getByLabelText('Reply');
+    expect(select).toHaveValue('tts');
+    expect(screen.getByRole('option', { name: /spoken aloud/i })).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: /sounds only/i })).toBeInTheDocument();
+    expect(screen.getByText(/reads the answer out/i)).toBeInTheDocument();
+
+    fireEvent.change(select, { target: { value: 'clips' } });
+    expect(update).toHaveBeenCalledWith({ config: { reply: 'clips' } });
+  });
+
+  it('shows the body preset reply until the character picks one', () => {
+    const d = detail();
+    d.config.body = { id: 'pet' };
+    render(<BasicTab detail={d} update={vi.fn()} onToken={vi.fn()} />);
+    expect(screen.getByLabelText('Reply')).toHaveValue('clips');
+  });
+
+  it('shows the reply the character stored', () => {
+    const d = detail();
+    d.config.body = { id: 'pet' };
+    d.config.reply = 'tts';
+    render(<BasicTab detail={d} update={vi.fn()} onToken={vi.fn()} />);
+    expect(screen.getByLabelText('Reply')).toHaveValue('tts');
   });
 });

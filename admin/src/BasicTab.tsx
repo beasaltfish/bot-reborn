@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
 import { DEFAULT_PERSONA, MAX_PERSONA } from '../../core/brain.js';
+import { defaultReply, resolveBody } from '../../core/bodies.js';
 import { t } from './i18n';
 import { TokenBox } from './TokenBox';
 import type { Detail, Patch } from './types';
@@ -11,6 +12,10 @@ import type { Detail, Patch } from './types';
 export function BasicTab({ detail, update, onToken, advanced }:
   { detail: Detail; update(p: Patch): void; onToken(token: string): void; advanced?: ReactNode }) {
   const c = detail.config;
+  // A character with no reply of its own follows its body's preset (a pet
+  // barks); showing that is more honest than showing an empty select.
+  const body = resolveBody(c.body.id ?? 'toy', c.body);
+  const reply = c.reply ?? defaultReply(body.template ?? body.id);
   return (
     <>
       <div className="fields">
@@ -27,6 +32,17 @@ export function BasicTab({ detail, update, onToken, advanced }:
             <option value="zh">中文</option>
             <option value="en">English</option>
           </select>
+        </label>
+        <label>{t('reply')}
+          <select
+            aria-label={t('reply')}
+            value={reply}
+            onChange={(e) => update({ config: { reply: e.target.value as 'tts' | 'clips' } })}
+          >
+            <option value="tts">{t('replyTts')}</option>
+            <option value="clips">{t('replyClips')}</option>
+          </select>
+          <small>{t('replyHint')}</small>
         </label>
         <label>{t('persona')}
           <textarea
