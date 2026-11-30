@@ -87,27 +87,35 @@ Four layers; only the last two are a person's to write.
   and `pet` and `tarot` name none.
 
 A **body** is a template (`TEMPLATES` in `core/bodies.js`): its capabilities, its
-ways (the source and the parts each one costs), its actions, its prompts, its
-triggers and its firmware. There are five — `none`, `pet`, `tarot`, `toy`, and a
-hidden `dry-run` (open the admin with `?bench`). `resolveBody(id, patch)` copies
-one into the body a character uses: a patch that carries its own `actions` is a
-body of its own, one without them follows `template ?? id`, and an id with
-neither falls back to `none`. A character written before the setting has no
-`body` key and stays `toy` (`bodyOf` in `core/config.js`).
+ways (the source and the parts each one costs), its channels (`audio-in`,
+`audio-out`, `screen`), its actions (`tools` on disk), its constraints, and an
+optional display. There are five — `none`, `pet`, `tarot`, `toy`, and a hidden
+`dry-run` (open the admin with `?bench`). It carries no persona, no reply mode
+and no firmware: who the character is and how its answer is carried live in the
+character file. `resolveBody(id, patch)` copies a template into the body a
+character uses: a patch that carries its own `tools` is a body of its own, one
+that does not follows `template ?? id` (`tools: null` is the explicit "inherit"
+the admin writes), and an id with neither falls back to `none`. A character
+written before the setting has no `body` key and stays `toy` (`bodyOf` in
+`core/config.js`).
 
 A **plugin body** is a `body.json` under `~/.bot-reborn/bodies/<id>/`, read once
 at startup by `server/plugin-bodies.js` and registered with `registerPlugins`.
-It is the voice-only template plus `resources` (the permission slip) and
-`commands`; it carries no abilities of its own and no firmware. A refused
-manifest is one line in the log, never a reason not to start. The format and an
-example are in [`docs/hardware/plugin-example.md`](hardware/plugin-example.md);
-a plugin is **simulator-only** until the bridge firmware exists.
+The file is the same four sections a saved body has — `hardware` (capabilities,
+ways, channels, resources), `tools` (examples, commands, triggers), `display`,
+and `constraints` — plus what a person reads (`parts`, `wiring`, `note`). A
+manifest that names no hardware reads as the voice-only template; one that says
+`capabilities: ["hear", "speak", "show"]` gets the channels those abilities
+need even when the v1 flat file never named them. A refused manifest is one line
+in the log, never a reason not to start. The format and an example are in
+[`docs/hardware/plugin-example.md`](hardware/plugin-example.md); a plugin is
+**simulator-only** until the bridge firmware exists.
 
 `bodyProblem()` in the same file is the single check on any body, template or
 hand-written: it refuses an action that needs a capability the body lacks, a
-trigger naming an action that is not there, a missing voice or a malformed rules
-list, and a body that both poses and draws (one screen, one surface).
-`test/bodies.test.js` runs it on every template.
+trigger naming an action that is not there, a capability with no matching
+channel, a malformed constraints list, and a body that both poses and draws (one
+screen, one surface). `test/bodies.test.js` runs it on every template.
 
 The dry run is in the table but not in the picker (`?bench` shows it). As far
 as the model can tell it is the toy — the same prompt and the same four actions
@@ -125,7 +133,7 @@ module can be missing. A demo that never names the ESP32 — the LED loop and th
 power rail — is built without one (`planUsesBoard` in `sim/plan.js`), so the
 controller only sits on a bench that actually wires it. Switching to a template
 is `switchBody` in
-`core/body-switch.js`: it writes `actions: null` so the template's own actions
+`core/body-switch.js`: it writes `tools: null` so the template's own actions
 apply, keeps a person's own actions that the new body can run, and names the
 rest. Pairing is not gated on that answer — pairing chooses the character, and
 the body question follows it.
@@ -160,7 +168,7 @@ therefore has no flash step, and `startPlan` sets the board's model state
 without flashing anything.
 
 A character file has no version number. An older brain reading a file written by
-a newer one silently drops the keys it does not know — a body's `actions`, for
+a newer one silently drops the keys it does not know — a body's `tools`, for
 instance — so a hand-written body comes back as its template with nothing said.
 Keep the brain and the characters together; there is no migration to run when
 going back a version.
@@ -216,15 +224,20 @@ would be a promise with nothing behind it, which is why the layer is closed.
 
 ### The prompt
 
-`buildSystemPrompt()` (`core/brain.js`) assembles the prompt from the body, not
-from its id: the persona (the admin's, or `DEFAULT_PERSONA`), then
-`prompts.voice`, then `prompts.rules` in the order the body keeps them, then each
-action's `rules` in `actions` order, then — for a body that answers in `tts` and
-has a recorded preference — the line naming the reply language. A body that
-answers in clips gets no such line. `test/prompts-golden.js` freezes the prompts
-of the toy, the voice-only body, the pet and the tarot reader byte for byte, so
-a change to any of those strings is a decision, not a snapshot update. The dry
-run has no prompt of its own: it carries the toy's.
+`buildSystemPrompt()` (`core/brain.js`) assembles the prompt from the character
+and the body, not from an id: the persona (the admin's, else the preset seed —
+`presetPersona` in `core/bodies.js`, which also has the reply-aware variants),
+then the body's `constraints` in the order it keeps them, then the rules the
+character's `reply` adds (`tts` says the answer is read aloud; `clips` says not
+to write words), then each action's `rules` in `actions` order, then — for a
+body that answers in `tts` and has a recorded preference — the line naming the
+reply language. A body that answers in clips gets no such line. There is no
+`prompts.voice` or `prompts.rules` any more: a preset's old voice is its persona
+seed and its old rules are its constraints, and a legacy character file is
+normalized on read (`core/config.js`). `test/prompts-golden.js` freezes the
+prompts of the toy, the voice-only body, the pet and the tarot reader byte for
+byte, so a change to any of those strings is a decision, not a snapshot update.
+The dry run has no prompt of its own: it carries the toy's.
 
 Two habits that pay off here. **The comments carry the argument, not a
 description of the code** — where one says why some other approach was rejected,

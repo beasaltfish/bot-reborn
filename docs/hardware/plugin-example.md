@@ -23,24 +23,42 @@ Create `~/.bot-reborn/bodies/my-servo/body.json`:
   "id": "my-servo",
   "label": { "en": "Servo arm", "zh": "舵机摆臂" },
   "parts": ["esp32", "sg90"],
-  "resources": [
-    { "kind": "gpio", "name": "sig", "gpio": 5, "direction": "output", "safe": 0 }
-  ],
-  "commands": [
-    {
-      "name": "point",
+  "hardware": {
+    "capabilities": ["hear", "speak"],
+    "ways": [{ "source": "board", "needs": [{ "part": "board" }, { "part": "mic" }, { "part": "amp" }] }],
+    "channels": ["audio-in", "audio-out"],
+    "resources": [
+      { "kind": "gpio", "name": "sig", "gpio": 5, "direction": "output", "safe": 0 }
+    ]
+  },
+  "tools": {
+    "commands": [
+      {
+        "name": "point",
+        "args": {
+          "type": "object",
+          "required": ["angle"],
+          "properties": { "angle": { "type": "integer", "minimum": 0, "maximum": 180 } }
+        },
+        "timeoutMs": 500,
+        "run": [{
+          "op": "pwm",
+          "args": { "pin": "sig", "value": "$angle", "map": { "from": [0, 180], "to": [500, 2400] } }
+        }]
+      }
+    ],
+    "examples": [{
+      "name": "point_at",
+      "label": { "en": "Point the arm", "zh": "转动摆臂" },
+      "say": "Point the servo arm at an angle in degrees.",
       "args": {
-        "type": "object",
-        "required": ["angle"],
+        "type": "object", "required": ["angle"],
         "properties": { "angle": { "type": "integer", "minimum": 0, "maximum": 180 } }
       },
-      "timeoutMs": 500,
-      "run": [{
-        "op": "pwm",
-        "args": { "pin": "sig", "value": "$angle", "map": { "from": [0, 180], "to": [500, 2400] } }
-      }]
-    }
-  ]
+      "run": [{ "command": "point", "args": { "angle": "$angle" } }]
+    }]
+  },
+  "constraints": ["You cannot move; do not offer to go anywhere."]
 }
 ```
 
@@ -58,19 +76,31 @@ from an action of your own.
 - `parts` lists the devices the body expects (`esp32`, `sg90`,
   `button-module`, …). The loader requires a non-empty list of names; the
   workbench does not seat them from here yet.
-- `resources` is the permission slip: the only pins a command may name. Only
-  `kind: "gpio"` is runnable. `direction` is `input` or `output`; an output also
-  needs `safe`, the level (0 or 1) the pin returns to when the body disconnects.
-  `i2c` and `adc` resources are refused **at load**: the loader says
+- `hardware` is the body's physical half. `capabilities` is any of `hear`,
+  `speak`, `show` and `move`; `ways` says how the body is reached and which
+  parts that costs; `channels` is the streams those abilities need
+  (`audio-in`, `audio-out`, `screen`). The three default to the voice-only
+  template when the file names none, and a file that names capabilities but no
+  channels gets the channels those capabilities imply. `resources` is the
+  permission slip: the only pins a command may name. Only `kind: "gpio"` is
+  runnable. `direction` is `input` or `output`; an output also needs `safe`, the
+  level (0 or 1) the pin returns to when the body disconnects. `i2c` and `adc`
+  resources are refused **at load**: the loader says
   `resource "x" is not a gpio pin`, because only gpio is runnable here and their
   contract is not settled.
-- `commands` are named IO programs. `args` is the schema of the values the
+- `tools.commands` are named IO programs. `args` is the schema of the values the
   caller supplies, `timeoutMs` is required (1–5000 ms), and `run` holds the ops
   in order. `$angle` (any other `$name`) is replaced by that argument, and the
   substituted value is checked against `args` before any op is built. A `pwm`
   step may carry one linear `map`, whose output is clamped to its `to` range. A
   command that ends in a read must also say `"returns": true`, and then it has
   exactly one read, last — that value is what the model reads back.
+- `tools.examples` are the model's tools: the action list the character may
+  adopt at install. `tools.triggers` maps a physical event (`shake`, `button`)
+  to one of those actions.
+- `display` (`anims`, and an optional `caption` with `lines`/`maxChars`) needs
+  `show` and the `screen` channel; `constraints` are the hardware facts the model
+  must keep, one string each.
 
 ### The nine ops
 
@@ -89,7 +119,7 @@ from an action of your own.
 A `pin` is the resource's `name`, never a `$argument`: the target is a static
 reference, checked once at load, not a value the model chooses.
 
-An action calls a command by name:
+An action calls a command by name, and lives under `tools.examples`:
 
 ```json
 [{
@@ -104,9 +134,9 @@ An action calls a command by name:
 }]
 ```
 
-Paste it into the body's **Actions** box. A plugin adds commands, not new
-abilities: it hears and speaks like a bare board, and carries no firmware of its
-own.
+Paste it into the body's **Actions** box. A plugin may declare its own hardware,
+tools, display and constraints, but it carries no firmware of its own: the same
+bridge image runs every body.
 
 To read a value back, the command ends in a read and says `"returns": true`, and
 the action that calls it says `returns: true` too:
@@ -153,10 +183,10 @@ A refused plugin is one line in the brain's log at startup:
 ## Modules
 
 The repository also ships modules: a plugin manifest plus the parts and links
-that make its pins true, in `modules/<id>/module.json`. `examples`, `wiring` and
-`note` are optional fields of any manifest: an install copies them into
-`bodies/<id>/body.json`, so an installed body still knows the bench it came
-from, and the workbench lists it as a project. Install one from the
+that make its pins true, in `modules/<id>/module.json`. An install writes the
+whole normalized manifest — `hardware`, `tools`, `display`, `constraints`, plus
+`wiring` and `note` — into `bodies/<id>/body.json`, so an installed body keeps
+every section it declared and still knows the bench it came from. Install one from the
 admin under **Body → Modules** — no restart, the body is registered
 as it installs. Then open `/sim/`, pick the module's project (the LED module is
 in the **Demo builds** group), and wire it as the steps say; the project starts
