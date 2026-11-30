@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   TEMPLATES, TEMPLATE_IDS, bodyById, bodyProblem, labelOf, pluginBodies, registerPlugins, resolveBody,
   PRESET_PERSONA, crossProblem, defaultReply, displayProblem, hardwareProblem, replyProblem, toolsProblem,
+  triggersProblem,
 } from '../core/bodies.js';
 import { DEFAULT_PERSONA } from '../core/persona.js';
 import { pluginBody, pointCommand, pointResources } from './fixtures/plugin.js';
@@ -158,6 +159,8 @@ test('the tool that writes config is not an action a body may take', () => {
 test('a trigger has to name an action the body actually has', () => {
   const tarot = structuredClone(TEMPLATES.tarot);
   assert.deepEqual(tarot.triggers, [{ on: 'shake', action: 'draw_card' }]);
+  assert.equal(triggersProblem(tarot), null);
+  assert.match(triggersProblem({ ...tarot, actions: [] }) ?? '', /draw_card/);
   assert.match(
     bodyProblem({ ...tarot, actions: [], triggers: [{ on: 'shake', action: 'draw_card' }] }) ?? '',
     /draw_card/,

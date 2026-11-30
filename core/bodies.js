@@ -726,7 +726,29 @@ export function toolsProblem(body) {
     }
   }
 
-  for (const trig of Array.isArray(row.triggers) ? row.triggers : []) {
+  return triggersProblem(row);
+}
+
+/**
+ * One sentence saying what is wrong with the triggers, or null. A trigger is a
+ * physical event, and it may only reach an action the body actually has.
+ *
+ * It is its own check because a manifest judges this list under its own field
+ * (`tools.triggers`), while a body's tools check reports it as part of the
+ * tools. Sharing the sentence is what keeps a trigger fault from being read as
+ * an example fault.
+ * @param {any} body
+ * @returns {string | null}
+ */
+export function triggersProblem(body) {
+  const row = /** @type {Body} */ (body);
+  const id = row?.id ?? 'this body';
+  /** @type {Set<string>} */
+  const names = new Set();
+  for (const action of Array.isArray(row?.actions) ? row.actions : []) {
+    if (typeof action?.name === 'string') names.add(action.name);
+  }
+  for (const trig of Array.isArray(row?.triggers) ? row.triggers : []) {
     if (!TRIGGER_ON.includes(trig?.on)) {
       return `${id}: "${trig?.on}" is not a trigger — a trigger is "shake" or "button"`;
     }

@@ -115,6 +115,26 @@ test('a section that is not an object is refused by its own name', () => {
   assert.match(manifestProblem({ ...led(), tools: ['led_on'] }) ?? '', /tools must be an object/);
 });
 
+test('a trigger that names a missing action is refused under the trigger field', () => {
+  const m = /** @type {any} */ (screen());
+  m.tools.triggers = [{ on: 'button', action: 'nope' }];
+  const problem = manifestProblem(m) ?? '';
+  assert.match(problem, /tools\.triggers/);
+  assert.match(problem, /nope/);
+  assert.doesNotMatch(problem, /examples:/);
+});
+
+test('a key this stage does not know is kept inside its section', () => {
+  const m = /** @type {any} */ (screen());
+  m.hardware.speed = 'fast';
+  m.tools.timeoutMs = 5;
+  const normalized = /** @type {any} */ (normalizeManifest(m)).manifest;
+  assert.equal(normalized.hardware.speed, 'fast');
+  assert.equal(normalized.tools.timeoutMs, 5);
+  // The body still reads only what it knows, and the manifest still loads.
+  assert.equal(manifestProblem(m), null);
+});
+
 test('an i2c resource is refused by name until stage 3 reads it', () => {
   const m = /** @type {any} */ (screen());
   m.hardware.resources = [{ kind: 'i2c', name: 'env', sda: 8, scl: 9, address: 118 }];

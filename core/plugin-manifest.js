@@ -8,7 +8,7 @@
 
 import { commandProblem } from './io-program.js';
 import { behaviorsProblem } from './behaviors.js';
-import { TEMPLATES, bodyProblem, toolsProblem } from './bodies.js';
+import { TEMPLATES, bodyProblem, toolsProblem, triggersProblem } from './bodies.js';
 
 /** A plugin id names a directory and reaches `config.body.template`. */
 export const ID = /^[a-z][a-z0-9_-]*$/;
@@ -240,13 +240,19 @@ export function normalizeManifest(raw) {
 
   // A nested section wins over the flat key of the same name; a file that says
   // both is not merged, because two sources for one fact cannot be kept true.
-  const hardware = isObject(raw.hardware) ? raw.hardware : raw;
-  const tools = isObject(raw.tools) ? raw.tools : raw;
+  const nestedHardware = isObject(raw.hardware) ? raw.hardware : null;
+  const nestedTools = isObject(raw.tools) ? raw.tools : null;
+  const hardware = nestedHardware ?? raw;
+  const tools = nestedTools ?? raw;
   const defaults = voiceOnly();
 
   const manifest = /** @type {Record<string, any>} */ ({
     ...raw,
     hardware: {
+      // A key this stage does not know is kept: the normalized manifest is what
+      // a save writes back, and dropping an author's field silently is data
+      // loss — `bodyFrom` ignores what it does not read anyway.
+      ...(nestedHardware ?? {}),
       capabilities: hardware.capabilities === undefined
         ? defaults.capabilities : hardware.capabilities,
       ways: hardware.ways === undefined ? defaults.ways : hardware.ways,
@@ -254,6 +260,7 @@ export function normalizeManifest(raw) {
       ...(hardware.resources !== undefined ? { resources: hardware.resources } : {}),
     },
     tools: {
+      ...(nestedTools ?? {}),
       ...(tools.examples !== undefined ? { examples: tools.examples } : {}),
       ...(tools.commands !== undefined ? { commands: tools.commands } : {}),
       ...(tools.triggers !== undefined ? { triggers: tools.triggers } : {}),
@@ -314,15 +321,19 @@ export function manifestProblem(manifest) {
     return 'examples must be a list of actions';
   }
   if (tools.triggers !== undefined && !Array.isArray(tools.triggers)) {
-    return 'triggers must be a list of triggers';
+    return 'tools.triggers must be a list of triggers';
   }
 
-  // An example is an action the character may end up owning, so it is judged by
-  // the same checker as a hand-written one, on the body this manifest builds.
-  // The prefix says where the fault is: `commands` are checked above, and the
-  // tools section is the manifest's own suggestion of what a person can say.
   const body = bodyFrom(m);
-  const badTools = toolsProblem(body);
+  // The two halves of the tools section are named by their own file keys: a
+  // trigger fault is `tools.triggers`, an action fault is `examples`. Reading
+  // them apart is why `triggersProblem` exists as its own check.
+  const badTriggers = triggersProblem(body);
+  if (badTriggers) return `tools.triggers: ${badTriggers}`;
+  // An example is an action the character may end up owning, so it is judged by
+  // the same checker as a hand-written one, on the body this manifest builds —
+  // with the triggers set aside, since they were just judged above.
+  const badTools = toolsProblem({ ...body, triggers: [] });
   if (badTools) return `examples: ${badTools}`;
   const badBody = bodyProblem(body);
   if (badBody) return badBody;
