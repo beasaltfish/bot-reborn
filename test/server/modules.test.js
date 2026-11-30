@@ -70,6 +70,36 @@ test('the shipped LED module is the catalogue', () => {
   assert.deepEqual(modules['led-module'], LED);
 });
 
+test('a v2 module.json loads and installs the body it describes', (t) => {
+  // The repository's shipped module is a v1 flat file; a module written as
+  // sections must read and install the same body, or the loader's migration
+  // would be one-way.
+  const flat = ledManifest();
+  const sectioned = {
+    id: 'led-v2',
+    label: flat.label,
+    parts: flat.parts,
+    hardware: { resources: flat.resources },
+    tools: { commands: flat.commands, examples: flat.examples },
+    wiring: flat.wiring,
+    note: flat.note,
+  };
+  const dir = tempModules({ 'led-v2': sectioned }, t);
+  const { modules, problems } = loadModules(dir);
+  assert.deepEqual(problems, []);
+  assert.equal(modules['led-v2'].id, 'led-v2');
+
+  const bodiesDir = tempBodies(t);
+  const out = installModule('led-v2', { modules, bodiesDir });
+  if ('error' in out) assert.fail(out.error);
+  const written = JSON.parse(readFileSync(join(bodiesDir, 'led-v2', 'body.json'), 'utf8'));
+  assert.deepEqual(written.resources, flat.resources);
+  assert.deepEqual(written.commands, flat.commands);
+  assert.deepEqual(written.examples, flat.examples);
+  assert.deepEqual(written.wiring, flat.wiring);
+  assert.equal(out.body.id, 'led-v2');
+});
+
 test('install writes the whole manifest and registers the body', (t) => {
   const dir = tempBodies(t);
   const out = installModule('led-module', { modules: loadModules(REPO_MODULES).modules, bodiesDir: dir });

@@ -16,6 +16,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { TEMPLATES, registerPlugins } from '../core/bodies.js';
 import { MODULE_ID, moduleProblem } from '../core/module-manifest.js';
+import { normalizeManifest } from '../core/plugin-manifest.js';
 import { loadPlugins } from './plugin-bodies.js';
 
 /** The repo root, resolved the way the rest of `server/` resolves shared files. */
@@ -82,17 +83,31 @@ export function loadModules(dir = join(ROOT, 'modules')) {
       problems.push(`module ${directory}: ${MODULE_FILE} is not JSON`);
       continue;
     }
+    // A module manifest may be the v1 flat shape or the v2 sections. It is
+    // normalized before it is judged, so one reader decides both. The
+    // catalogue keeps the file's own shape: a read does not rewrite the
+    // repository, and `pluginFields` normalizes again when it installs one.
+    if (typeof manifest !== 'object' || manifest === null || Array.isArray(manifest)) {
+      problems.push(`module ${directory}: a module manifest is not an object`);
+      continue;
+    }
+    const read = normalizeManifest(manifest);
+    if ('problem' in read) {
+      problems.push(`module ${directory}: ${read.problem}`);
+      continue;
+    }
+    const normalized = read.manifest;
 
-    const problem = moduleProblem(manifest);
+    const problem = moduleProblem(normalized);
     if (problem) {
       problems.push(`module ${directory}: ${problem}`);
       continue;
     }
-    if (Object.hasOwn(modules, manifest.id)) {
-      problems.push(`module ${directory}: ${manifest.id} is already loaded`);
+    if (Object.hasOwn(modules, normalized.id)) {
+      problems.push(`module ${directory}: ${normalized.id} is already loaded`);
       continue;
     }
-    modules[manifest.id] = manifest;
+    modules[normalized.id] = manifest;
   }
 
   // The directory name is only where the file was; the catalogue is by id.
@@ -107,21 +122,29 @@ export function loadModules(dir = join(ROOT, 'modules')) {
  * module says to a person rather than what the brain runs, but they travel with
  * it: a body whose wiring was dropped at install is a body the workbench cannot
  * draw, and the next catalogue read could not tell where its project went.
- * Each is written only when the manifest has it, so a body from a hand-written
- * plugin keeps the shape it was written in.
+ *
+ * The catalogue may hold a v1 flat manifest or a v2 sectioned one, so the
+ * fields are read from the normalized sections; the file written is the flat
+ * shape the repository has always installed (a save from the bench is where a
+ * v2 body comes from). Each optional field is written only when the manifest
+ * has it, so a hand-written module keeps the shape it was written in.
  * @param {ModuleManifest} manifest
  * @returns {Record<string, unknown>}
  */
 function pluginFields(manifest) {
+  const read = normalizeManifest(manifest);
+  const m = 'manifest' in read ? read.manifest : /** @type {any} */ (manifest);
+  const hardware = m.hardware ?? {};
+  const tools = m.tools ?? {};
   return {
-    id: manifest.id,
-    label: { en: manifest.label.en, zh: manifest.label.zh },
-    parts: [...manifest.parts],
-    resources: structuredClone(manifest.resources),
-    commands: structuredClone(manifest.commands),
-    ...(manifest.examples ? { examples: structuredClone(manifest.examples) } : {}),
-    ...(manifest.wiring ? { wiring: structuredClone(manifest.wiring) } : {}),
-    ...(manifest.note ? { note: { ...manifest.note } } : {}),
+    id: m.id,
+    label: { en: m.label.en, zh: m.label.zh },
+    parts: [...m.parts],
+    resources: structuredClone(hardware.resources),
+    commands: structuredClone(tools.commands),
+    ...(tools.examples ? { examples: structuredClone(tools.examples) } : {}),
+    ...(m.wiring ? { wiring: structuredClone(m.wiring) } : {}),
+    ...(m.note ? { note: { ...m.note } } : {}),
   };
 }
 
@@ -239,5 +262,8 @@ export function installModule(id, { modules, bodiesDir, log = console.error }) {
     if (!problem.startsWith(`plugin ${id}:`)) log(problem);
   }
 
-  return { body: bodies[id], examples: structuredClone(manifest.examples ?? []) };
+  return {
+    body: bodies[id],
+    examples: structuredClone(manifest.tools?.examples ?? manifest.examples ?? []),
+  };
 }

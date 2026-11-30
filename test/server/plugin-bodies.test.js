@@ -51,14 +51,43 @@ test('a good plugin becomes a body, a broken one is named and skipped', (t) => {
   assert.deepEqual(bodies['my-servo'].resources, pointResources);
   assert.match(problems.join('\n'), /bad-pin.*pin/);
 
-  // A plugin is the voice-only body with its own commands: no firmware of its
-  // own, no actions yet, and the voice-only words.
+  // A plugin is the voice-only body with its own commands: the manifest's
+  // sections are flattened into capabilities, ways, channels and resources.
+  // It carries no firmware and no prompts of its own — those belong to the
+  // character and the board, not to a manifest.
   const body = bodies['my-servo'];
-  assert.equal(body.firmware, TEMPLATES.none.firmware);
+  assert.deepEqual(body.capabilities, TEMPLATES.none.capabilities);
   assert.deepEqual(body.actions, []);
-  assert.deepEqual(body.prompts, TEMPLATES.none.prompts);
   assert.deepEqual(body.ways, TEMPLATES.none.ways);
+  assert.deepEqual(body.channels, TEMPLATES.none.channels);
+  assert.deepEqual(body.constraints, TEMPLATES.none.constraints);
   assert.equal(body.preview, 'voice');
+  assert.equal('firmware' in body, false);
+  assert.equal('prompts' in body, false);
+});
+
+test('a v2 body.json is read as the same body as its flat twin', (t) => {
+  // The file may carry the four sections; the loader normalizes before it
+  // judges, so a sectioned plugin and a v1 one reach the brain the same way.
+  const flat = manifest('my-servo');
+  const example = { name: 'point_it', say: 'Point the servo.', run: [{ command: 'point', args: { angle: 90 } }] };
+  const dir = tempPlugins({
+    'v2-body': {
+      id: 'my-servo',
+      label: flat.label,
+      parts: flat.parts,
+      hardware: { resources: pointResources },
+      tools: { commands: [pointCommand], examples: [example] },
+    },
+  }, t);
+  const { bodies, problems } = loadPlugins(dir);
+  assert.deepEqual(problems, []);
+  const body = bodies['my-servo'];
+  assert.deepEqual(body.capabilities, ['hear', 'speak']);
+  assert.deepEqual(body.resources, pointResources);
+  assert.deepEqual(body.commands, [pointCommand]);
+  assert.deepEqual(body.actions, [example]);
+  assert.deepEqual(body.parts, flat.parts);
 });
 
 test('a directory without body.json, a plain file and a missing directory are skipped in silence', (t) => {

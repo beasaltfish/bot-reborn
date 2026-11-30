@@ -70,17 +70,23 @@ export function createAdminApi(opts) {
    * `pluginBodies()` at request time so an install shows up without a restart.
    * @returns {Array<Record<string, unknown>>}
    */
-  const moduleList = () => Object.values(opts.modules ?? {}).map((m) => ({
-    id: m.id,
-    label: { en: m.label.en, zh: m.label.zh },
-    parts: [...m.parts],
-    note: m.note ? { en: m.note.en, zh: m.note.zh } : null,
-    // The bench's half of the manifest: without it a module has no project.
-    ...(m.wiring ? { wiring: structuredClone(m.wiring) } : {}),
-    installed: Object.hasOwn(pluginBodies(), m.id),
-    examples: structuredClone(m.examples ?? []),
-    commands: (m.commands ?? []).map((command) => command.name),
-  }));
+  const moduleList = () => Object.values(opts.modules ?? {}).map((m) => {
+    // A module file is v1 flat or v2 sectioned; the catalogue keeps what it
+    // read, so both homes are consulted for its tools.
+    const examples = m.tools?.examples ?? m.examples ?? [];
+    const commands = m.tools?.commands ?? m.commands ?? [];
+    return {
+      id: m.id,
+      label: { en: m.label.en, zh: m.label.zh },
+      parts: [...m.parts],
+      note: m.note ? { en: m.note.en, zh: m.note.zh } : null,
+      // The bench's half of the manifest: without it a module has no project.
+      ...(m.wiring ? { wiring: structuredClone(m.wiring) } : {}),
+      installed: Object.hasOwn(pluginBodies(), m.id),
+      examples: structuredClone(examples),
+      commands: commands.map((command) => command.name),
+    };
+  });
 
   /**
    * @param {import('node:http').IncomingMessage} req
@@ -103,7 +109,8 @@ export function createAdminApi(opts) {
     }
     // The plugin bodies this brain loaded, with everything needed to build the
     // same body in the page: the label in both languages, the commands and the
-    // pins they may touch. All of it is local plugin data, none of it secret.
+    // pins they may touch, the examples an adoption writes, and the bench's
+    // wiring and note. All of it is local plugin data, none of it secret.
     // The page registers these bodies before drawing them, so `resolveBody`
     // agrees with the brain about `chosen`, `bodyProblem` and the actions box.
     if (path === '/api/bodies') {
@@ -113,10 +120,15 @@ export function createAdminApi(opts) {
         label: { en: b.label.en, zh: b.label.zh },
         commands: b.commands ?? [],
         resources: b.resources ?? [],
+        // The manifest's tools as the model gets them: a plugin's examples
+        // become the body's actions. The page reads them to offer the same
+        // adoption a module does.
+        examples: structuredClone(b.actions ?? []),
         // A project needs the parts as well as the pins: without them the
         // workbench has a body it cannot draw.
         parts: b.parts ?? [],
         ...(b.wiring ? { wiring: structuredClone(b.wiring) } : {}),
+        ...(b.note ? { note: { ...b.note } } : {}),
       })));
     }
     // The modules the repository ships, and a way to install one into this
@@ -174,7 +186,11 @@ export function createAdminApi(opts) {
       if (!character) return send(404, { error: `no character called ${characterId}` });
 
       const manifest = /** @type {any} */ (opts.modules ?? {})[id];
-      const examples = Array.isArray(manifest?.examples) ? manifest.examples : [];
+      // The module's examples, whether its file is v1 flat or v2 sectioned.
+      // What the character writes is still `patch.actions`: the tools rename is
+      // Task 6's, and this handler must not get ahead of it.
+      const offered = manifest?.tools?.examples ?? manifest?.examples;
+      const examples = Array.isArray(offered) ? offered : [];
       const patch = /** @type {any} */ (character.config?.body ?? {});
       // The character's own actions, as the page carries them: what it merely
       // inherited belongs to the template it is leaving, and `core/` is the one

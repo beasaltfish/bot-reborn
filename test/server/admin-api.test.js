@@ -76,6 +76,11 @@ test('the list has names, readiness and presence — never keys or tokens', asyn
 test('the plugin bodies the server loaded are offered to the admin', async (t) => {
   // The registry is process-wide and filled at startup; a test fills it the
   // same way the loader would, then the API reads it.
+  const example = {
+    name: 'point_it', label: { en: 'Point it', zh: '指向' }, say: 'Point the servo.',
+    run: [{ command: 'point' }],
+  };
+  const note = { en: 'Bench.', zh: '台面。' };
   registerPlugins({
     'my-servo': {
       ...structuredClone(TEMPLATES.none),
@@ -84,6 +89,8 @@ test('the plugin bodies the server loaded are offered to the admin', async (t) =
       parts: ['esp32', 'sg90'],
       commands: [{ name: 'point', run: [{ op: 'pin.write', args: { pin: 'sig', value: 1 } }], timeoutMs: 100 }],
       resources: [{ kind: 'gpio', name: 'sig', gpio: 5, direction: 'output', safe: 0 }],
+      actions: [example],
+      note,
     },
   });
   t.after(() => registerPlugins({}));
@@ -97,6 +104,10 @@ test('the plugin bodies the server loaded are offered to the admin', async (t) =
     parts: ['esp32', 'sg90'],
     commands: [{ name: 'point', run: [{ op: 'pin.write', args: { pin: 'sig', value: 1 } }], timeoutMs: 100 }],
     resources: [{ kind: 'gpio', name: 'sig', gpio: 5, direction: 'output', safe: 0 }],
+    // The manifest's tools and the bench's sentence travel too: the page reads
+    // the examples an adoption would write and the note a card shows.
+    examples: [example],
+    note,
   }]);
 });
 
