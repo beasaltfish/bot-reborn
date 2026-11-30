@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { BodyTab } from './BodyTab';
 import { bodyProblem, resolveBody } from '../../core/bodies.js';
@@ -62,7 +62,7 @@ describe('Display editor', () => {
     render(<BodyTab detail={detail('pet')} update={update} />);
     await userEvent.click(screen.getByRole('checkbox', { name: /caption/i }));
     expect(update).toHaveBeenCalledWith({
-      config: { body: { display: { anims: 'pet', caption: { lines: 2, maxChars: 40 } } } },
+      config: { body: { display: { caption: { lines: 2, maxChars: 40 } } } },
     });
   });
 
@@ -74,7 +74,7 @@ describe('Display editor', () => {
     expect(screen.getByRole('checkbox', { name: /caption/i })).not.toBeChecked();
   });
 
-  it('turning the caption off removes it and keeps the animation', async () => {
+  it('turning the caption off writes the removal sentinel', async () => {
     stubBrain();
     const d = detail('pet');
     d.config.body.display = { anims: 'pet', caption: { lines: 3, maxChars: 60 } };
@@ -82,30 +82,30 @@ describe('Display editor', () => {
     render(<BodyTab detail={d} update={update} />);
     await userEvent.click(screen.getByRole('checkbox', { name: /caption/i }));
     // The removal sentinel is null, not undefined: JSON would drop an absent
-    // key and the server's deepMerge would keep the old caption object.
+    // key and the server's deepMerge would keep the old caption object. Only
+    // the caption is named — the template still supplies `anims`.
     expect((update.mock.calls[0][0] as Patch).config?.body?.display).toEqual({
-      anims: 'pet', caption: null,
+      caption: null,
     });
   });
 
   it('a saved removal survives the server merge and the next load', () => {
     // The real path: what DisplayEditor writes, then patchCharacter's deepMerge,
-    // then the read a reconnect does. `caption: null` replaces the object;
-    // `anims` is still there beside it.
+    // then the read a reconnect does. Only `caption` is on disk; `anims`
+    // comes back from the template through resolveBody.
     const dir = mkdtempSync(join(tmpdir(), 'bot-reborn-caption-'));
     try {
       const c = createCharacter('Rex', dir);
       patchCharacter(c.path, {
-        config: { body: { id: 'pet', display: { anims: 'pet', caption: { lines: 2, maxChars: 40 } } } },
+        config: { body: { id: 'pet', display: { caption: { lines: 2, maxChars: 40 } } } },
       });
-      patchCharacter(c.path, { config: { body: { display: { anims: 'pet', caption: null } } } });
+      patchCharacter(c.path, { config: { body: { display: { caption: null } } } });
 
       const saved = characterById(c.id, dir);
       if (!saved) throw new Error('the character did not load back');
-      expect(saved.config.body.display).toEqual({ anims: 'pet', caption: null });
+      expect(saved.config.body.display).toEqual({ caption: null });
       const resolved = resolveBody(saved.config.body.id, saved.config.body);
-      expect(resolved.display?.anims).toBe('pet');
-      expect(resolved.display?.caption).toBeNull();
+      expect(resolved.display).toEqual({ anims: 'pet', caption: null });
       expect(bodyProblem(resolved)).toBeNull();
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -120,7 +120,7 @@ describe('Display editor', () => {
     render(<BodyTab detail={d} update={update} />);
     fireEvent.change(screen.getByLabelText(/^lines$/i), { target: { value: '3' } });
     expect(update).toHaveBeenCalledWith({
-      config: { body: { display: { anims: 'pet', caption: { lines: 3, maxChars: 40 } } } },
+      config: { body: { display: { caption: { lines: 3, maxChars: 40 } } } },
     });
   });
 
@@ -152,6 +152,56 @@ describe('Display editor', () => {
     await userEvent.click(screen.getByRole('button', { name: /^preview$/i }));
     await screen.findByRole('img', { name: /caption preview/i });
     view.unmount();
+    expect(revokeObjectURL).toHaveBeenCalledWith('blob:caption-preview');
+  });
+
+  it('does not create a preview URL after unmount', async () => {
+    // The bytes are still in flight when the page goes away: there is no owner
+    // left to revoke a URL, so none may be created.
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === '/api/screen/preview') {
+        return { ok: true, blob: async () => { await gate; return new Blob(['jpeg']); } };
+      }
+      if (url === '/api/bodies' || url === '/api/modules') return { ok: true, json: async () => [] };
+      return { ok: false, json: async () => ({}) };
+    }));
+    const view = render(<BodyTab detail={detail('pet')} update={vi.fn()} />);
+    fireEvent.change(screen.getByLabelText(/sample text/i), { target: { value: 'Hello' } });
+    await userEvent.click(screen.getByRole('button', { name: /^preview$/i }));
+    view.unmount();
+    release();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(createObjectURL).not.toHaveBeenCalled();
+  });
+
+  it('clears the old image when a new preview fails', async () => {
+    let previews = 0;
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === '/api/screen/preview') {
+        previews += 1;
+        return previews === 1
+          ? { ok: true, blob: async () => new Blob(['jpeg']), json: async () => ({}) }
+          : { ok: false, json: async () => ({ error: 'no screen attached' }) };
+      }
+      if (url === '/api/bodies' || url === '/api/modules') return { ok: true, json: async () => [] };
+      return { ok: false, json: async () => ({}) };
+    }));
+    render(<BodyTab detail={detail('pet')} update={vi.fn()} />);
+    const sample = screen.getByLabelText(/sample text/i);
+    fireEvent.change(sample, { target: { value: 'Hello' } });
+    await userEvent.click(screen.getByRole('button', { name: /^preview$/i }));
+    expect(await screen.findByRole('img', { name: /caption preview/i })).toBeInTheDocument();
+
+    fireEvent.change(sample, { target: { value: 'Again' } });
+    const button = screen.getByRole('button', { name: /^preview$/i });
+    await waitFor(() => expect(button).toBeEnabled());
+    await userEvent.click(button);
+    expect(await screen.findByRole('alert')).toHaveTextContent(/no screen attached/);
+    expect(screen.queryByRole('img', { name: /caption preview/i })).toBeNull();
     expect(revokeObjectURL).toHaveBeenCalledWith('blob:caption-preview');
   });
 

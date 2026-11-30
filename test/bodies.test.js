@@ -52,7 +52,7 @@ test('replyProblem refuses tts without speak', () => {
   assert.match(replyProblem('loud', still) ?? '', /tts|clips/);
 });
 
-test('resolveBody replaces tools, appends extra constraints, replaces display', () => {
+test('resolveBody replaces tools, appends extra constraints, merges display', () => {
   const base = resolveBody('pet');
   const own = resolveBody('pet', {
     extraConstraints: ['Speak like a pirate.'],
@@ -61,7 +61,28 @@ test('resolveBody replaces tools, appends extra constraints, replaces display', 
   assert.deepEqual(own.constraints.slice(0, base.constraints.length), base.constraints);
   assert.equal(own.constraints.at(-1), 'Speak like a pirate.');
   assert.ok(own.display);
+  // A written `anims` still wins over the template's.
   assert.equal(own.display.anims, 'cat');
+  assert.deepEqual(own.display.caption, { lines: 2, maxChars: 40 });
+});
+
+test('a caption override does not pin the template anims across a switch', () => {
+  const display = { caption: { lines: 2, maxChars: 40 } };
+  const pet = resolveBody('pet', { display });
+  assert.deepEqual(pet.display, { anims: 'pet', caption: display.caption });
+
+  const tarot = resolveBody('pet', { template: 'tarot', display });
+  assert.deepEqual(tarot.display, { anims: 'tarot', caption: display.caption });
+
+  // The same merge keeps an explicit removal beside the base animation.
+  const off = resolveBody('pet', { display: { caption: null } });
+  assert.deepEqual(off.display, { anims: 'pet', caption: null });
+
+  // A malformed override is not spread into an object: the typo must reach
+  // `displayProblem` whole.
+  const malformed = resolveBody('pet', { display: /** @type {any} */ ('screen') });
+  assert.equal(malformed.display, 'screen');
+  assert.match(displayProblem(malformed) ?? '', /not an object/);
 });
 
 test('five templates say what today says: same actions, same names', () => {

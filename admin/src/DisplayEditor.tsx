@@ -6,8 +6,9 @@
 //
 // Off is `caption: null`, the removal sentinel: a PATCH merges, so an absent
 // key would leave the old caption object on disk, and `display: null` would
-// remove the template's animation too. `anims` is spread back in for the same
-// reason.
+// remove the template's animation too. The override names only the caption:
+// `resolveBody` merges it over the template's display, so changing template
+// later carries the caption but follows the new anims.
 import { useEffect, useRef, useState } from 'react';
 import { t } from './i18n';
 import type { BodyDisplay, Patch } from './types';
@@ -37,24 +38,35 @@ export function DisplayEditor({ display, hasScreen, update }: {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const objectUrl = useRef<string | null>(null);
+  /** False after unmount: an in-flight preview must not create a URL nobody
+   * can revoke. */
+  const live = useRef(true);
+
+  const clearPreview = () => {
+    if (objectUrl.current) {
+      URL.revokeObjectURL(objectUrl.current);
+      objectUrl.current = null;
+    }
+    setPreview(null);
+  };
 
   useEffect(() => () => {
+    live.current = false;
     if (objectUrl.current) {
       URL.revokeObjectURL(objectUrl.current);
       objectUrl.current = null;
     }
   }, []);
 
-  /** Write the override. Off names `caption: null` so the merge replaces the
-   * old limits, and keeps every other key of the display (`anims`) intact. */
+  /** Write the override. It names only the caption: the template supplies
+   * `anims`, so a later template switch follows the new animation. */
   const write = (next: { on: boolean; lines: number; maxChars: number }) => {
-    const base = display ?? {};
     update({
       config: {
         body: {
           display: next.on
-            ? { ...base, caption: { lines: next.lines, maxChars: next.maxChars } }
-            : { ...base, caption: null },
+            ? { caption: { lines: next.lines, maxChars: next.maxChars } }
+            : { caption: null },
         },
       },
     });
@@ -92,19 +104,30 @@ export function DisplayEditor({ display, hasScreen, update }: {
         headers: { 'Content-Type': 'application/json', 'X-Bot-Reborn': '1' },
         body: JSON.stringify({ text: sample, lines, maxChars, size }),
       });
+      if (!live.current) return;
       if (!res.ok) {
         const answer = await res.json().catch(() => ({})) as { error?: unknown };
+        if (!live.current) return;
+        // A failed preview is not the old frame: clear it rather than let a
+        // stale image stand in for what was asked.
+        clearPreview();
         setError(typeof answer.error === 'string' ? answer.error : t('displayPreviewFailed'));
         return;
       }
       const blob = await res.blob();
+      // Unmounted while the bytes were in flight: there is no owner left to
+      // revoke a URL, so do not create one.
+      if (!live.current) return;
       if (objectUrl.current) URL.revokeObjectURL(objectUrl.current);
       objectUrl.current = URL.createObjectURL(blob);
       setPreview(objectUrl.current);
     } catch {
-      setError(t('displayPreviewFailed'));
+      if (live.current) {
+        clearPreview();
+        setError(t('displayPreviewFailed'));
+      }
     } finally {
-      setBusy(false);
+      if (live.current) setBusy(false);
     }
   };
 
