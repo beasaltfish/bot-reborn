@@ -187,15 +187,15 @@ export function createAdminApi(opts) {
 
       const manifest = /** @type {any} */ (opts.modules ?? {})[id];
       // The module's examples, whether its file is v1 flat or v2 sectioned.
-      // What the character writes is still `patch.actions`: the tools rename is
-      // Task 6's, and this handler must not get ahead of it.
       const offered = manifest?.tools?.examples ?? manifest?.examples;
       const examples = Array.isArray(offered) ? offered : [];
       const patch = /** @type {any} */ (character.config?.body ?? {});
-      // The character's own actions, as the page carries them: what it merely
+      // The character's own tools, as the page carries them: what it merely
       // inherited belongs to the template it is leaving, and `core/` is the one
       // rule for both callers. The panel's copy has to say that in words.
-      const current = Array.isArray(patch.actions) ? patch.actions : [];
+      // `actions` is only how an old character file spelled the key.
+      const own = patch.tools ?? patch.actions;
+      const current = Array.isArray(own) ? own : [];
       const isTemplate = (/** @type {string} */ name) => Object.hasOwn(TEMPLATES, name);
       /** @type {(actions: any[]) => string | null} */
       const accepts = (actions) => {

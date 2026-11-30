@@ -636,11 +636,11 @@ test('a body is adopted into a character over HTTP, and says what it dropped', a
   assert.equal(adopted.status, 200);
   assert.equal(adopted.body.body.template, 'led-module');
   assert.deepEqual(adopted.body.dropped, ['draw_card']);
-  assert.deepEqual(adopted.body.body.actions.map((/** @type {any} */ a) => a.name), ['light_up', 'light_down']);
+  assert.deepEqual(adopted.body.body.tools.map((/** @type {any} */ a) => a.name), ['light_up', 'light_down']);
 
   const after = JSON.parse(readFileSync(tarot.path, 'utf8'));
   assert.equal(after.config.body.template, 'led-module');
-  assert.equal(after.config.body.actions.length, 2);
+  assert.equal(after.config.body.tools.length, 2);
 });
 
 test('a built-in body is adopted, and the template keeps its own actions', async (t) => {
@@ -653,13 +653,13 @@ test('a built-in body is adopted, and the template keeps its own actions', async
     method: 'POST', headers: W, body: JSON.stringify({ characterId: 'pet' }),
   });
   assert.equal(adopted.status, 200);
-  // No actions of its own: null inherits the pet's pose and sound.
-  assert.deepEqual(adopted.body.body, { id: 'pet', template: 'pet', actions: null });
+  // No tools of its own: null inherits the pet's pose and sound.
+  assert.deepEqual(adopted.body.body, { id: 'pet', template: 'pet', tools: null });
   assert.deepEqual(adopted.body.dropped, []);
 
   const after = JSON.parse(readFileSync(pet.path, 'utf8'));
   assert.equal(after.config.body.template, 'pet');
-  assert.equal(after.config.body.actions, null);
+  assert.equal(after.config.body.tools, null);
 
   const row = (await r.call('/api/characters')).body.find((/** @type {any} */ c) => c.id === 'pet');
   assert.equal(row.bodyId, 'pet');
@@ -680,11 +680,11 @@ test('adopting a built-in body keeps the actions it can run and names the rest',
   assert.equal(adopted.status, 200);
   // A pet shows but does not drive: the pose survives, the move is named.
   assert.deepEqual(adopted.body.dropped, ['move']);
-  assert.deepEqual(adopted.body.body.actions.map((/** @type {any} */ a) => a.name), ['pose']);
+  assert.deepEqual(adopted.body.body.tools.map((/** @type {any} */ a) => a.name), ['pose']);
 
   const after = JSON.parse(readFileSync(reader.path, 'utf8'));
   assert.equal(after.config.body.template, 'pet');
-  assert.deepEqual(after.config.body.actions.map((/** @type {any} */ a) => a.name), ['pose']);
+  assert.deepEqual(after.config.body.tools.map((/** @type {any} */ a) => a.name), ['pose']);
 
   const row = (await r.call('/api/characters')).body.find((/** @type {any} */ c) => c.id === 'reader');
   assert.deepEqual(row.actionNames, ['pose']);
