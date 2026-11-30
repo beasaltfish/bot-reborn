@@ -239,6 +239,69 @@ prompts of the toy, the voice-only body, the pet and the tarot reader byte for
 byte, so a change to any of those strings is a decision, not a snapshot update.
 The dry run has no prompt of its own: it carries the toy's.
 
+### The screen and the caption
+
+A body with the `show` capability opens a second WebSocket, and only JPEG
+frames cross it (`server/screen-link.js`): the handshake is the body link's,
+and each frame is already sized for the panel that asked for it. Two animators
+produce those frames, the pet's and the tarot reader's, in `server/robot.js`.
+
+A **caption** is the reply written across the bottom of that frame. It is
+opt-in per character: `display.caption` is `{ lines, maxChars }`, the templates
+carry only `anims` (`core/bodies.js`), and `server/robot.js` builds a caption
+layer only for a connected body that has both a `screen` channel and a caption.
+A body with neither never builds the layer and never draws a band.
+
+The layer is built before the animator because the animator feeds it: every
+animation frame becomes the caption's new base (`nextBase`), and the screen is
+sent the frame directly only while no caption is up — otherwise the band would
+flicker between a bare frame and a captioned one. `Brain` writes the turn's
+final reply into the caption before it returns (so a body that answers in
+sounds still shows its words), and clears it as the next turn starts: the last
+reply must not stay up while the robot is thinking about something else.
+
+The band is static, so the layer redraws at 2 fps (`FPS` in
+`server/screen/caption-layer.js`); the picture under it is what moves. A
+caption expires after 8 s (`TTL_MS`) and sends the latest animation frame once,
+so a reply nobody answers gives the screen back on its own; when a size has no
+animation frame, a cached dark fallback is sent instead, and `stop()` sends one
+of the two back to a screen socket that outlived its body. The TTL is renewed
+when the first reply audio is queued, because synthesis can take longer than
+8 s. At most one render batch is in flight: a second text waits for the first
+to finish and only the latest is drawn, so a frame that is late is a frame of
+the wrong thing. A frame sharp cannot draw is logged once and clears the band.
+
+`server/screen/caption.js` holds the two halves. `wrapCaption(text, limits)`
+wraps to the panel's cell budget — an ASCII code point counts half a cell and
+every other one counts one, so CJK breaks anywhere while Latin words keep
+together unless one alone is wider than a line — and text past the last line
+ends in `…`.
+`createCaptionRenderer().render(base, size, lines)` then composites an SVG band
+over the base JPEG with **sharp**, a runtime dependency installed with the rest
+of `npm install`. Sharp is imported lazily inside `render`, so a brain without
+it still boots, animates and speaks; only the caption fails, and the preview
+route answers 501 with the loader's sentence instead of taking the boot down
+with it. A line too wide for its panel is shortened to fit and logged once per
+reply, and a round panel budgets the chord of its disc rather than the square's
+corners.
+
+The text is drawn from a system font stack, not a font shipped in this repo:
+`'PingFang SC', 'Noto Sans CJK SC', 'Helvetica', 'Arial', sans-serif`. macOS
+has PingFang SC. On Linux install Noto Sans CJK (`fonts-noto-cjk` on Debian and
+Ubuntu); a host with no CJK font still sends frames, with tofu where the
+Chinese should be.
+
+`POST /api/screen/preview` (`server/admin-api.js`) draws what a caption will
+look like before the body is online: the same wrapper and the same renderer
+over the dark plate a frame with no picture gets. It takes
+`{ text, lines, maxChars, size? }` — a non-empty string of at most 1000
+characters, 1–4 lines, 10–200 cells, a size from `frameSizes()` — and answers a
+JPEG, or one sentence naming the field that is wrong. It is the route the
+admin's Display editor calls.
+
+The board has not changed for any of this: it still receives a JPEG on the
+screen socket and decodes it. Nothing under `firmware/` knows a caption exists.
+
 Two habits that pay off here. **The comments carry the argument, not a
 description of the code** — where one says why some other approach was rejected,
 that rejection is usually load-bearing. And when you want to know what a guard

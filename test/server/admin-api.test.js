@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { request, createServer } from 'node:http';
 import WebSocket from 'ws';
+import sharp from 'sharp';
 import { createBrainServer } from '../../server/brain-server.js';
 import { createAdminApi, setupIdFor } from '../../server/admin-api.js';
 import { loadPlugins } from '../../server/plugin-bodies.js';
@@ -312,6 +313,154 @@ test('a body that connects is seen, a spoken reply is heard, and the wake beep i
   } finally {
     body.close();
     await server.close();
+  }
+});
+
+test('a caption preview answers with JPEG bytes, not JSON', async () => {
+  const r = await rig();
+  try {
+    const res = await fetch(`http://127.0.0.1:${r.port}/api/screen/preview`, {
+      method: 'POST', headers: W,
+      body: JSON.stringify({ text: 'Hello 世界, this is a caption', lines: 2, maxChars: 18 }),
+    });
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get('content-type'), 'image/jpeg');
+    assert.equal(res.headers.get('cache-control'), 'no-store');
+    const bytes = Buffer.from(await res.arrayBuffer());
+    // A JPEG starts with SOI and ends with EOI; anything else is an error page.
+    assert.deepEqual([...bytes.subarray(0, 3)], [0xff, 0xd8, 0xff]);
+    assert.deepEqual([...bytes.subarray(-2)], [0xff, 0xd9]);
+    assert.ok(bytes.length > 500, `a frame, not a stub (${bytes.length} bytes)`);
+  } finally {
+    await r.server.close();
+  }
+});
+
+test('a caption preview defaults to 320x240 and honours an explicit size', async () => {
+  const r = await rig();
+  try {
+    /** @param {any} body */
+    const frame = async (body) => {
+      const res = await fetch(`http://127.0.0.1:${r.port}/api/screen/preview`, {
+        method: 'POST', headers: W, body: JSON.stringify(body),
+      });
+      assert.equal(res.status, 200);
+      return sharp(Buffer.from(await res.arrayBuffer())).metadata();
+    };
+    // The no-size request is the author's 320×240 panel.
+    const byDefault = await frame({ text: 'One line', lines: 1, maxChars: 20 });
+    assert.equal(byDefault.width, 320);
+    assert.equal(byDefault.height, 240);
+    // And the size in the body really selects the frame: a handler that always
+    // drew the default would pass the magic-byte test and fail here.
+    const small = await frame({ text: 'One line', lines: 1, maxChars: 20, size: '160x128' });
+    assert.equal(small.width, 160);
+    assert.equal(small.height, 128);
+  } finally {
+    await r.server.close();
+  }
+});
+
+test('a caption preview refuses a wrong method and a body that is not JSON', async () => {
+  const r = await rig();
+  try {
+    const wrong = await fetch(`http://127.0.0.1:${r.port}/api/screen/preview`);
+    assert.equal(wrong.status, 405);
+    assert.match(wrong.headers.get('content-type') ?? '', /^application\/json/);
+    assert.equal(typeof (await wrong.json()).error, 'string');
+
+    const notJson = await fetch(`http://127.0.0.1:${r.port}/api/screen/preview`, {
+      method: 'POST', headers: W, body: 'not json',
+    });
+    assert.equal(notJson.status, 400);
+    assert.match(notJson.headers.get('content-type') ?? '', /^application\/json/);
+    assert.equal(typeof (await notJson.json()).error, 'string');
+  } finally {
+    await r.server.close();
+  }
+});
+
+test('a caption preview refuses a bad size, limits or text with 400 JSON', async () => {
+  const r = await rig();
+  try {
+    /** @param {any} body */
+    const post = async (body) => {
+      const res = await fetch(`http://127.0.0.1:${r.port}/api/screen/preview`, {
+        method: 'POST', headers: W, body: JSON.stringify(body),
+      });
+      const type = res.headers.get('content-type') ?? '';
+      assert.match(type, /^application\/json/, `${JSON.stringify(body)} is not JSON`);
+      return { status: res.status, body: await res.json() };
+    };
+    const good = { text: 'hi', lines: 2, maxChars: 20 };
+    const cases = [
+      { ...good, size: '999x999' },
+      { ...good, size: 320 },
+      { ...good, lines: 0 },
+      { ...good, lines: 5 },
+      { ...good, lines: 1.5 },
+      { ...good, maxChars: 9 },
+      { ...good, maxChars: 201 },
+      { ...good, maxChars: '20' },
+      { ...good, text: '' },
+      { ...good, text: '   ' },
+      { ...good, text: 42 },
+      { ...good, text: 'x'.repeat(1001) },
+    ];
+    for (const body of cases) {
+      const out = await post(body);
+      assert.equal(out.status, 400, JSON.stringify(body));
+      assert.equal(typeof out.body.error, 'string', JSON.stringify(body));
+      assert.ok(out.body.error.length > 0);
+    }
+  } finally {
+    await r.server.close();
+  }
+});
+
+test('a renderer that cannot draw answers 502, not a crash', async () => {
+  const chars = tempCharacters();
+  const server = createServer(createAdminApi({
+    dir: chars.dir, link: { online: () => [], kick: () => false },
+    captionRenderer: { render: async () => { throw new Error('sharp is unhappy'); } },
+  }));
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(undefined)));
+  try {
+    const port = /** @type {import('node:net').AddressInfo} */ (server.address()).port;
+    const res = await fetch(`http://127.0.0.1:${port}/api/screen/preview`, {
+      method: 'POST', headers: W,
+      body: JSON.stringify({ text: 'hi', lines: 1, maxChars: 20 }),
+    });
+    assert.equal(res.status, 502);
+    assert.match(res.headers.get('content-type') ?? '', /^application\/json/);
+    const body = await res.json();
+    assert.equal(typeof body.error, 'string');
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test('a renderer whose image library cannot load answers 501 with its sentence', async () => {
+  const chars = tempCharacters();
+  const server = createServer(createAdminApi({
+    dir: chars.dir, link: { online: () => [], kick: () => false },
+    captionRenderer: {
+      render: async () => { throw new Error('caption: the image renderer (sharp) could not load: nope'); },
+    },
+  }));
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(undefined)));
+  try {
+    const port = /** @type {import('node:net').AddressInfo} */ (server.address()).port;
+    const res = await fetch(`http://127.0.0.1:${port}/api/screen/preview`, {
+      method: 'POST', headers: W,
+      body: JSON.stringify({ text: 'hi', lines: 1, maxChars: 20 }),
+    });
+    assert.equal(res.status, 501);
+    assert.match(res.headers.get('content-type') ?? '', /^application\/json/);
+    const body = await res.json();
+    assert.match(body.error, /sharp\) could not load: nope/);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
   }
 });
 

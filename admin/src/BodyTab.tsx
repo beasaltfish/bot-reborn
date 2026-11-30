@@ -18,6 +18,7 @@ import { TEMPLATES, bodyById, bodyProblem, labelOf, pluginBodies, resolveBody } 
 import { ActionsEditor } from './ActionsEditor';
 import { BodyDiagram } from './BodyDiagram';
 import { BodyManifestEditor } from './BodyManifestEditor';
+import { DisplayEditor } from './DisplayEditor';
 import { adoptModule } from '../../core/body-switch.js';
 import { lang, t, type Key } from './i18n';
 import { pluginBody, takeBodies, type BenchBody, type PluginBody } from './pluginBodies';
@@ -98,6 +99,9 @@ export function BodyTab({ detail, update }: { detail: Detail; update(p: Patch): 
   const shown = bodies.filter((b) => bench || !b.hidden || b.id === chosen);
   // The fallback is the id config.js falls back to, not whatever sorts first.
   const body = bodyById(chosen) ?? TEMPLATES.toy;
+  // The body as the brain reads it: the character's display override applied,
+  // and with it the channels that decide whether a caption has anywhere to go.
+  const effective = resolveBody(patch.id ?? chosen, patch);
   // Frame paths come from the brain: the admin bundle has no idea what the
   // render tools left on disk, and a guessed path is a broken picture.
   const [art, setArt] = useState<Record<string, string[]>>({});
@@ -451,6 +455,15 @@ export function BodyTab({ detail, update }: { detail: Detail; update(p: Patch): 
             own is told apart by carrying them. Remounted on a switch, so the
             box starts from the newly chosen body. */}
         <ActionsEditor key={chosen} detail={detail} update={update} />
+        {/* The caption override: character-level, so it sits beside the actions
+            rather than in the manifest editor. A body with no screen still gets
+            the section, and one line saying why there is nothing to set. */}
+        <DisplayEditor
+          key={`display-${chosen}`}
+          display={effective.display}
+          hasScreen={effective.capabilities.includes('show') && effective.channels.includes('screen')}
+          update={update}
+        />
         {/* The bench half, made editable: a pin number and the examples the
             model reads. Only for a body that carries commands — a template has
             no pins of its own to save. */}

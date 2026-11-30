@@ -303,6 +303,28 @@ describe('BodyTab', () => {
     expect(patch.config?.body).not.toHaveProperty('prompts');
   });
 
+  it('keeps a closed caption through a switch to a screen-less body and back', async () => {
+    // Turning a caption off writes `{ caption: null }`. Keeping that override
+    // while switching to a voice-only body must not make `bodyProblem` refuse
+    // every later switch; the removal names nothing to draw.
+    const update = vi.fn();
+    const pet = detail('pet');
+    pet.config.body = { id: 'pet', display: { caption: null } };
+    const view = render(<BodyTab detail={pet} update={update} />);
+    await userEvent.click(screen.getByRole('radio', { name: /voice only/i }));
+    expect(update).toHaveBeenCalledWith({ config: { body: { id: 'none', template: 'none' } } });
+    expect(screen.queryByRole('alert')).toBeNull();
+
+    // And back: the same removal is still a valid override on a screen body.
+    const updateBack = vi.fn();
+    const none = detail('none');
+    none.config.body = { id: 'none', template: 'none', display: { caption: null } };
+    view.rerender(<BodyTab detail={none} update={updateBack} />);
+    await userEvent.click(screen.getByRole('radio', { name: /pet on a screen/i }));
+    expect(updateBack).toHaveBeenCalledWith({ config: { body: { id: 'pet', template: 'pet' } } });
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
   it('draws the chosen body with the frames the brain has, and says it is not a simulation', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => ({ pet: [], tarot: ['320x240/back.jpg'] }) })));
     renderTab(detail('tarot'));
@@ -373,6 +395,33 @@ describe('BodyTab', () => {
     await userEvent.click(await screen.findByRole('radio', { name: /show plugin/i }));
     expect(update).toHaveBeenCalledWith({ config: { body: { id: 'show-plugin', template: 'show-plugin' } } });
     expect(screen.queryByRole('status')).toBeNull();
+  });
+
+  it('shows a plugin caption the manifest enabled, with its limits', async () => {
+    // The resolved plugin body must carry the manifest's display, or the page
+    // draws a server-enabled caption as off with the default limits.
+    const row = structuredClone(BUTTON_BODY);
+    (row.manifest as any).display = { anims: 'button-led', caption: { lines: 3, maxChars: 60 } };
+    fetchMock({ '/api/bodies': [row] });
+    const d = detail();
+    d.config.body = { id: 'button-led', template: 'button-led' };
+    render(<BodyTab detail={d} update={vi.fn()} />);
+    await screen.findByRole('radio', { name: /button and led/i });
+    expect(screen.getByRole('checkbox', { name: /caption/i })).toBeChecked();
+    expect(screen.getByLabelText(/^lines$/i)).toHaveValue(3);
+    expect(screen.getByLabelText(/characters per line/i)).toHaveValue(60);
+  });
+
+  it('shows an inherited caption removal in a plugin manifest as off', async () => {
+    const row = structuredClone(BUTTON_BODY);
+    (row.manifest as any).display = { anims: 'button-led', caption: null };
+    fetchMock({ '/api/bodies': [row] });
+    const d = detail();
+    d.config.body = { id: 'button-led', template: 'button-led' };
+    render(<BodyTab detail={d} update={vi.fn()} />);
+    await screen.findByRole('radio', { name: /button and led/i });
+    expect(screen.getByRole('checkbox', { name: /caption/i })).not.toBeChecked();
+    expect(screen.getByLabelText(/^lines$/i)).toHaveValue(2);
   });
 
   it('renders a plugin way that names no needs', async () => {

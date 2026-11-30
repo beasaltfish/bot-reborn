@@ -59,10 +59,11 @@ export interface BodyAction {
 export interface BodyTrigger { on: 'shake' | 'button'; action: string }
 
 /** What the screen draws, when the body has one: the animator, and the
- * optional text layer with its two limits. */
+ * optional text layer with its two limits. `caption: null` is the removal
+ * sentinel: it clears a character's caption without losing `anims`. */
 export interface BodyDisplay {
   anims?: string;
-  caption?: { lines: number; maxChars: number };
+  caption?: { lines: number; maxChars: number } | null;
 }
 
 /** `config.body`: which template this character follows, and what it replaced.

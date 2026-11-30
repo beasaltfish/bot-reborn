@@ -9,6 +9,9 @@ import { Reflex } from '../core/reflex.js';
 import { reflexReady } from '../core/config.js';
 import { defaultReply, resolveBody } from '../core/bodies.js';
 import { verbsOf } from '../core/actions.js';
+import { frameSizes } from '../core/screens.js';
+import { createCaptionRenderer } from './screen/caption.js';
+import { createCaptionLayer } from './screen/caption-layer.js';
 import { OpenAiCompatLlm } from '../core/providers/llm-openai-compat.js';
 import { RemotePipeline } from './body/pipeline.js';
 import { RemoteExecutor, IoExecutor } from './body/executor.js';
@@ -66,18 +69,40 @@ export function startRobot(conn, deps) {
   // written down (makeExecutor), so building an animator here would draw frames
   // for a body that never said it could show them.
   const reached = connected(body);
-  // A pet has nothing to drive: its body is the screen, and the animator is
-  // what moves. Started here so a connected body is already showing idle. The
-  // pose action is what asks for the screen — a body called `pet` whose actions
-  // were replaced with pose-free ones has nothing to animate.
-  const animator = reached && verbs.has('pose') && deps.petFrames
-    ? new Animator({ frames: deps.petFrames, show: (pick) => deps.screen?.(pick), log })
+  // A caption is drawn over the animation the animator already produces, so
+  // the layer is built first and the animator's show() feeds it the base
+  // frame. Only a body that declared both a screen and a caption has one; a
+  // body nobody is listening to has no screen to paint, so it has none either.
+  const captionLimits = reached && body.channels.includes('screen') ? body.display?.caption : undefined;
+  const captionLayer = captionLimits
+    ? createCaptionLayer({
+      screen: (pick) => deps.screen?.(pick),
+      sizes: frameSizes(),
+      renderer: createCaptionRenderer({ log }),
+      limits: captionLimits,
+      log,
+    })
+    : null;
+  // Every animation frame is the caption's new base; the screen is sent the
+  // frame directly only while no caption is up, or the band would flicker.
+  /** @param {import('./pet/frames.js').FramePick} pick */
+  const showFrame = (pick) => {
+    captionLayer?.nextBase(pick);
+    if (!captionLayer?.active) deps.screen?.(pick);
+  };
+  // A body's idle animation follows its effective display, not its tools: the
+  // actions only say what the model may ask for, and a pose-free pet still
+  // breathes on its screen. `display: null` removes the display, so nothing
+  // animates even when a pose action is still offered.
+  const anims = body.display?.anims;
+  const animator = reached && anims === 'pet' && deps.petFrames
+    ? new Animator({ frames: deps.petFrames, show: showFrame, log })
     : null;
   // A tarot reader's body is the screen too: the card back at rest, a shuffle
   // while it thinks. With no frames it has no animator and a blank screen.
-  const tarotAnimator = reached && verbs.has('draw') && deps.tarotFrames
+  const tarotAnimator = reached && anims === 'tarot' && deps.tarotFrames
     ? new TarotAnimator({
-      frames: deps.tarotFrames, show: (pick) => deps.screen?.(pick), log, lang: () => tarotLang(config),
+      frames: deps.tarotFrames, show: showFrame, log, lang: () => tarotLang(config),
     })
     : null;
   const executor = makeExecutor(body, conn, log, { pet: animator, tarot: tarotAnimator });
@@ -87,6 +112,12 @@ export function startRobot(conn, deps) {
   const mouth = new Mouth({
     sendAudio: (bytes, source) => {
       conn.sendAudio(bytes);
+      // A reply frame is about to play: keep the caption's TTL alive from here,
+      // because synthesis may have taken longer than the TTL to produce the
+      // first one. Renewing every chunk also holds the band through a long
+      // answer; a new turn has already cleared the text and made it
+      // unrenewable, so a late frame cannot put old words back.
+      if (source === 'reply' && bytes?.length && conn.open) captionLayer?.renew();
       // Only a frame that was queued as the reply, is not empty, and reached
       // a body that is still there counts. A wake beep or a sound effect is
       // labelled as itself at playback, so it can never pass for the reply.
@@ -139,6 +170,11 @@ export function startRobot(conn, deps) {
     onReplyLangChange: () => save(config),
     onFault,
     trace: log,
+    // What the reply is shown as, for a body with a caption (stage 2 §5.6).
+    // No layer — no screen, no caption declared — leaves it inert.
+    ...(captionLayer
+      ? { caption: (/** @type {string | null} */ text) => (text ? captionLayer.set(text) : captionLayer.clear()) }
+      : {}),
   });
   session.attach(brain);
 
@@ -176,6 +212,7 @@ export function startRobot(conn, deps) {
       // The screen keeps whatever it is showing; it just stops being fed.
       animator?.stop();
       tarotAnimator?.stop();
+      captionLayer?.stop();
       pipeline.clear();
     },
   };

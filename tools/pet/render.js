@@ -6,8 +6,11 @@
 //
 //   npm run pet:render
 //
-// The JPEGs are committed: the brain loads them at startup, like server/sounds,
-// and a machine with no sharp and no ffmpeg can still run the robot.
+// The JPEGs are committed: the brain loads them at startup, like server/sounds.
+// That is why this tool is only needed to regenerate the art — but running the
+// brain still needs sharp: `server/screen/caption.js` imports it at boot for
+// captions, whatever the frames on disk. This tool needs sharp too, and ffmpeg
+// for its preview GIFs.
 
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';

@@ -62,8 +62,10 @@ import { DEFAULT_PERSONA } from './persona.js';
  */
 /**
  * What the screen draws: `anims` names a render source, `caption` is the
- * optional text layer and its two limits.
- * @typedef {{ anims?: string, caption?: { lines: number, maxChars: number } }} Display
+ * optional text layer and its two limits. `caption: null` is the removal
+ * sentinel: it clears an override's caption without touching `anims`, while
+ * `display: null` removes the whole display (animation included).
+ * @typedef {{ anims?: string, caption?: { lines: number, maxChars: number } | null }} Display
  */
 /**
  * The old prompt pair. A body no longer carries it; `core/config.js` reads it
@@ -576,7 +578,20 @@ export function resolveBody(id, patch = {}) {
   // `null` is how the admin removes a display override, so it must not read
   // as "inherit the template's" — that would make the removal undo itself on
   // the next load.
-  const display = patch.display === undefined ? base.display : patch.display;
+  // A character's display is a bag of settings, not a replacement: a caption
+  // override must not pin `anims` to the template the character happened to
+  // follow when it was written. `null` still means "no display at all". A
+  // malformed shape is passed through, so `displayProblem` can name the typo.
+  const baseDisplay = typeof base.display === 'object' && base.display !== null && !Array.isArray(base.display)
+    ? base.display
+    : {};
+  const display = patch.display === undefined
+    ? base.display
+    : patch.display === null
+      ? undefined
+      : typeof patch.display === 'object' && !Array.isArray(patch.display)
+        ? { ...baseDisplay, ...patch.display }
+        : patch.display;
 
   // The clone is read as a loose record because this is where the fields from
   // the old shape are dropped: a typed `Body` no longer carries them, and a
@@ -801,10 +816,51 @@ export function triggersProblem(body) {
 }
 
 /**
+ * The limits a caption accepts, shared with the admin's preview route so a
+ * body `displayProblem` accepts is always one the preview can draw. Written
+ * once: the two readings must not drift apart.
+ */
+export const CAPTION_LIMITS = /** @type {const} */ ({
+  lines: { min: 1, max: 4 },
+  maxChars: { min: 10, max: 200 },
+});
+
+/**
+ * Why one caption limit is not usable, in the words a person reads, or null.
+ * @param {'lines' | 'maxChars'} key
+ * @param {unknown} value
+ * @returns {string | null}
+ */
+export function captionLimitProblem(key, value) {
+  const limit = CAPTION_LIMITS[key];
+  return Number.isInteger(value) && /** @type {number} */ (value) >= limit.min && /** @type {number} */ (value) <= limit.max
+    ? null
+    : `${key} must be a whole number from ${limit.min} to ${limit.max}`;
+}
+
+/**
+ * A display that names nothing: no animation and no caption (an absent caption
+ * and the removal sentinel read the same). A screen-less body may keep such an
+ * override, so closing a caption before switching away does not strand it.
+ * @param {unknown} display
+ * @returns {boolean}
+ */
+function displayIsEmpty(display) {
+  return Boolean(display)
+    && typeof display === 'object'
+    && !Array.isArray(display)
+    && /** @type {any} */ (display).anims === undefined
+    && (/** @type {any} */ (display).caption === undefined || /** @type {any} */ (display).caption === null);
+}
+
+/**
  * One sentence saying what is wrong with what the screen draws, or null. A
- * body without a `screen` channel has nowhere to put a display; a caption is
- * two positive limits, because a zero-line or zero-character layer can never
- * be drawn.
+ * body without a `screen` channel has nowhere to put a display, except a bare
+ * removal (`anims` absent, `caption: null`): that names nothing to draw, and
+ * refusing it would lock a character out of every screen-less body after it
+ * once tried a caption. A caption is two limits from `CAPTION_LIMITS`, because
+ * a zero-line or oversized layer is one the preview cannot draw either.
+ * `caption: null` is the removal sentinel and reads as no caption.
  * @param {any} body
  * @returns {string | null}
  */
@@ -815,20 +871,20 @@ export function displayProblem(body) {
   const display = row.display;
   if (typeof display !== 'object' || Array.isArray(display)) return `${id}: display is not an object`;
   if (!Array.isArray(row.channels) || !row.channels.includes('screen')) {
+    if (displayIsEmpty(display)) return null;
     return `${id}: a display needs a screen channel`;
   }
   if (display.anims !== undefined && (typeof display.anims !== 'string' || display.anims.trim() === '')) {
     return `${id}: display.anims is not a name`;
   }
-  if (display.caption !== undefined) {
+  if (display.caption !== undefined && display.caption !== null) {
     const caption = display.caption;
     if (!caption || typeof caption !== 'object' || Array.isArray(caption)) {
       return `${id}: display.caption is not an object`;
     }
     for (const key of /** @type {const} */ (['lines', 'maxChars'])) {
-      if (!Number.isInteger(caption[key]) || caption[key] < 1) {
-        return `${id}: display.caption.${key} must be a positive integer`;
-      }
+      const problem = captionLimitProblem(key, caption[key]);
+      if (problem) return `${id}: display.caption.${problem}`;
     }
   }
   return null;
@@ -872,7 +928,10 @@ export function crossProblem(body) {
     return `${id}: a body cannot both pose and draw — one screen, one surface`;
   }
 
-  if (row?.display !== undefined && row.display !== null) {
+  // A bare removal names nothing to draw, so a screen-less body may keep it
+  // (displayProblem explains why). Anything with an `anims` or a caption still
+  // needs the hardware to show it.
+  if (row?.display !== undefined && row.display !== null && !displayIsEmpty(row.display)) {
     /** @type {string[]} */
     const missing = [];
     if (!capabilities.includes('show')) missing.push('the show capability');

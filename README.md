@@ -210,6 +210,11 @@ body costs, and the actions the model may call.
 | Toy on wheels (`toy`) | hear, speak, move | `move`, `cruise`, `stop`, `play_sound` | toy, ESP32 board, mic, amp |
 | Dry run (`dry-run`) | hear, speak, move | the toy's four | nothing: every verb is logged, never sent |
 
+A screen body can also show the reply across the bottom of its picture as a
+caption, off by default until the **Display** editor on the **Body** tab turns
+it on for one character (the character's `display.caption`: a line count and a
+cell width).
+
 A body's tools are yours to edit (the file key is `tools`; an older character
 may still say `actions`). The **Body** tab holds them as JSON, and once you write
 your own the body keeps them instead of following the template; the model is

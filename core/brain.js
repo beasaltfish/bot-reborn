@@ -189,25 +189,39 @@ function saysNoWords(constraints) {
 }
 
 /**
+ * The clips rule when the body has a caption: the answer is not spoken, it is
+ * written on the screen. It replaces `RULE_NO_WORDS` — a model told both that
+ * nobody can see its words and that they appear on the screen writes nothing.
+ */
+const RULE_CAPTION = '- You are not heard; your words appear on the screen.';
+
+/**
  * The body's constraints with the reply-derived lines replaced for the chosen
  * reply. A reply switch must not accumulate rules: pet→tts drops the pet's
  * "Never write words" line, toy→clips drops `RULES_SPOKEN`, and tarot→clips
  * drops its own spoken line. A preset's default reply leaves its constraints
  * exactly as they are, which is what keeps the golden prompts byte-identical.
  *
+ * A clips reply on a captioned screen swaps "Never write words" for
+ * `RULE_CAPTION`: the words are not heard, but they are read, so the model must
+ * still write them. That line lives in the pet's constraint block, which is why
+ * it is dropped line by line rather than as a whole block.
+ *
  * The tarot line counts as "already spoken" because it is the same promise in
  * the tarot reader's own words; appending `RULES_SPOKEN` as well would change
  * the frozen prompt and say it twice.
  * @param {'tts' | 'clips'} reply
  * @param {any[]} constraints
+ * @param {boolean} [caption] whether the body shows what it writes
  * @returns {any[]}
  */
-function replyConstraints(reply, constraints) {
+function replyConstraints(reply, constraints, caption = false) {
   if (reply === 'clips') {
     const kept = withoutLines(
       constraints.filter((block) => block !== RULES_SPOKEN),
-      [RULE_TAROT_SPOKEN],
+      caption ? [RULE_TAROT_SPOKEN, RULE_NO_WORDS] : [RULE_TAROT_SPOKEN],
     );
+    if (caption) return [...kept, RULE_CAPTION];
     return saysNoWords(kept) ? kept : [...kept, RULE_NO_WORDS];
   }
   const kept = withoutLines(constraints, [RULE_NO_WORDS]);
@@ -232,6 +246,7 @@ function replyConstraints(reply, constraints) {
  *   replyLang: 'zh' | 'en' | null,
  *   persona?: string,
  *   reply?: 'tts' | 'clips',
+ *   caption?: boolean,
  *   body?: import('./bodies.js').Body,
  * }} cfg
  * @returns {string}
@@ -249,7 +264,7 @@ export function buildSystemPrompt(cfg) {
     || presetPersona(id, reply)
     || PRESET_PERSONA.none;
 
-  const rules = replyConstraints(reply, body.constraints ?? []);
+  const rules = replyConstraints(reply, body.constraints ?? [], cfg.caption === true);
   for (const action of body.actions) if (action.rules) rules.push(action.rules);
 
   let prompt = [personaBlock, rules.join('\n')].join('\n\n');
@@ -749,6 +764,8 @@ function formatIoValue(value) {
 export class Brain {
   #llm; #executor; #tts; #earcon; #sound; #config; #onReplyLangChange; #onFault; #trace;
   #reflex;
+  /** Write the reply where a captioned screen can show it; null clears it. @type {((text: string | null) => void) | null} */
+  #caption;
   /** Returning tools this brain can run, by verb or injected tool name (tarot mode spec §4). @type {Record<string, ((args: any, signal?: AbortSignal) => Promise<string> | string) | undefined>} */
   #returning;
   /** The body's returning tools, when the caller named them; else read from the body. @type {ReadonlySet<string> | null} */
@@ -785,6 +802,7 @@ export class Brain {
    *               draw?(card: import('./tarot.js').Draw): Promise<void>,
    *               reveal?(): Promise<void> },
    *   tts: { speak(text: string, opts?: { signal?: AbortSignal, kind?: 'reply' | 'diagnostic' }): Promise<void> },
+   *   caption?: (text: string | null) => void,
    *   earcon: (name: import('./audio/earcon.js').EarconName) => void,
    *   sound?: (name: import('./audio/sfx.js').SoundName) => Promise<void>,
    *   reflex?: { judge(heard: string, robotSaid: string, signal?: AbortSignal):
@@ -805,6 +823,9 @@ export class Brain {
     this.#llm = deps.llm;
     this.#executor = deps.executor;
     this.#tts = deps.tts;
+    // Optional: a body with a captioned screen has one, and a caller that
+    // passes none leaves the screen to the animator as before.
+    this.#caption = deps.caption ?? null;
     this.#earcon = deps.earcon;
     // Resolves when the sound ends, so a move queued behind it starts after.
     this.#sound = deps.sound ?? (async () => {});
@@ -845,18 +866,26 @@ export class Brain {
     // An explicit cancel takes the body even when the aborted turn dispatched
     // nothing: the stop button and the wake word must void a live queue.
     this.#dispatchGen++;
+    // And it takes the screen: a render already in flight for this turn must
+    // not land after the cancel and light the caption back up.
+    this.#caption?.(null);
     this.#turn?.abort();
   }
 
   /** Spec §6.4: cleared when the session times out back to SLEEPING. */
   resetHistory() { this.#history = []; }
 
-  /** @param {string} userText */
-  async handle(userText) {
+  /**
+   * Both entries into a turn — the microphone and a shaken wand — begin the
+   * same way: a blank caption, a fresh abort controller, and no card carried
+   * over from the last reading.
+   * @returns {AbortController}
+   */
+  #beginTurn() {
     this.#beeped = false;
-    const text = userText.trim();
-    if (text === '') { this.#earcon('huh'); return; }
-
+    // The last reply must not stay up while the robot is thinking about
+    // something else, whoever started the turn.
+    this.#caption?.(null);
     // Scoped to the whole turn, not just the LLM call: the reflex below runs
     // before the model is ever reached and the apiFailed line after it fails,
     // and a stop button that works on most turns but silently not on those is
@@ -866,6 +895,26 @@ export class Brain {
     // A turn is not a command: a speak-only turn leaves whatever a previous
     // dispatch still has queued alone. `#dispatch` and `cancel()` take the body.
     this.#turnCard = null;
+    return turn;
+  }
+
+  /**
+   * Whether this controller is still the turn in flight and nobody cancelled
+   * it. A reply that arrives after a cancel or a newer turn must not write to
+   * the caption the next turn already cleared.
+   * @param {AbortController} turn
+   * @returns {boolean}
+   */
+  #current(turn) {
+    return turn === this.#turn && !turn.signal.aborted;
+  }
+
+  /** @param {string} userText */
+  async handle(userText) {
+    this.#beeped = false;
+    const text = userText.trim();
+    if (text === '') { this.#earcon('huh'); return; }
+    const turn = this.#beginTurn();
 
     // Configurable reflex spec §3: asked before the LLM, never beside it.
     // Anything but a fire falls through to the LLM below, untouched.
@@ -905,6 +954,7 @@ export class Brain {
               replyLang: this.#config.replyLang,
               persona: this.#config.persona,
               reply: replyMode,
+              caption: this.#showsCaption(body),
               body,
             }),
           }, ...this.#history],
@@ -1110,6 +1160,14 @@ export class Brain {
     // The reading is ready: turn the card over as the words begin.
     if (speak) await this.#reveal();
 
+    // The answer, written where a captioned screen can show it. The robot
+    // builds its caption from the same two facts, so a body with no screen or
+    // no declared caption is never handed one. Set before the clips return:
+    // a body that answers in sounds still writes its words on the screen.
+    if (speak && reply.text && this.#showsCaption(body) && this.#current(turn)) {
+      this.#caption?.(reply.text);
+    }
+
     // The user's call (pet screen spec §4.3): a dog barks, it does not talk.
     // The reply is not shown or spoken anywhere; the trace is the only place
     // that can answer "the model wrote a sentence, why is it silent".
@@ -1124,6 +1182,18 @@ export class Brain {
 
   /** @returns {string} a template id, or a plugin body's id */
   #bodyId() { return this.#config.body?.id ?? 'toy'; }
+
+  /**
+   * Whether this body has a screen that shows a caption. The robot builds its
+   * caption layer from the same two facts — a `screen` channel and a
+   * `display.caption` — so this is the one condition the prompt and the hook
+   * share.
+   * @param {import('./bodies.js').Body} body
+   * @returns {boolean}
+   */
+  #showsCaption(body) {
+    return body.channels.includes('screen') && Boolean(body.display?.caption);
+  }
 
   /**
    * How this character's reply is carried. The character owns the choice
@@ -1311,11 +1381,10 @@ export class Brain {
       this.#trace('[tarot] drawCard ignored: this body has no shake trigger that draws');
       return;
     }
-    this.#beeped = false;
-    const turn = new AbortController();
-    this.#turn = turn;
-    // A draw sends no command, so it does not take the body; see #dispatch.
-    this.#turnCard = null;
+    // A shake starts a turn like speaking does: the old reading goes off the
+    // screen before the new one is shuffled. A draw sends no command, so it does
+    // not take the body; see #dispatch.
+    const turn = this.#beginTurn();
     const card = await this.#startDraw();
     this.#pushUser(`[The person shook the wand and drew a card.]\n${describeDraw(card)}`);
     this.#trimHistory();

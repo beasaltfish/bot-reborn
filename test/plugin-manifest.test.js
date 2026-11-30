@@ -5,6 +5,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { manifestProblem, bodyFrom, normalizeManifest } from '../core/plugin-manifest.js';
+import { bodyProblem } from '../core/bodies.js';
 
 const led = () => ({
   id: 'led-module', label: { en: 'LED module', zh: 'LED 模块' },
@@ -125,6 +126,15 @@ test('a v2 nested manifest round-trips through normalize and builds the same bod
   assert.deepEqual(body.constraints, m.constraints);
   assert.deepEqual(body.wiring, m.wiring);
   assert.deepEqual(body.note, m.note);
+});
+
+test('a manifest with caption null is accepted and keeps its animation', () => {
+  const m = { ...screen(), display: { anims: 'pet', caption: null } };
+  assert.deepEqual(/** @type {any} */ (normalizeManifest(m)).manifest.display, m.display);
+  assert.equal(manifestProblem(m), null);
+  const body = bodyFrom(m);
+  assert.deepEqual(body.display, m.display);
+  assert.equal(bodyProblem(body), null);
 });
 
 test('a section that is not an object is refused by its own name', () => {

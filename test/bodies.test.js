@@ -52,7 +52,7 @@ test('replyProblem refuses tts without speak', () => {
   assert.match(replyProblem('loud', still) ?? '', /tts|clips/);
 });
 
-test('resolveBody replaces tools, appends extra constraints, replaces display', () => {
+test('resolveBody replaces tools, appends extra constraints, merges display', () => {
   const base = resolveBody('pet');
   const own = resolveBody('pet', {
     extraConstraints: ['Speak like a pirate.'],
@@ -61,7 +61,40 @@ test('resolveBody replaces tools, appends extra constraints, replaces display', 
   assert.deepEqual(own.constraints.slice(0, base.constraints.length), base.constraints);
   assert.equal(own.constraints.at(-1), 'Speak like a pirate.');
   assert.ok(own.display);
+  // A written `anims` still wins over the template's.
   assert.equal(own.display.anims, 'cat');
+  assert.deepEqual(own.display.caption, { lines: 2, maxChars: 40 });
+});
+
+test('a caption override does not pin the template anims across a switch', () => {
+  const display = { caption: { lines: 2, maxChars: 40 } };
+  const pet = resolveBody('pet', { display });
+  assert.deepEqual(pet.display, { anims: 'pet', caption: display.caption });
+
+  const tarot = resolveBody('pet', { template: 'tarot', display });
+  assert.deepEqual(tarot.display, { anims: 'tarot', caption: display.caption });
+
+  // The same merge keeps an explicit removal beside the base animation.
+  const off = resolveBody('pet', { display: { caption: null } });
+  assert.deepEqual(off.display, { anims: 'pet', caption: null });
+
+  // A malformed override is not spread into an object: the typo must reach
+  // `displayProblem` whole.
+  const malformed = resolveBody('pet', { display: /** @type {any} */ ('screen') });
+  assert.equal(malformed.display, 'screen');
+  assert.match(displayProblem(malformed) ?? '', /not an object/);
+});
+
+test('a malformed base display is not spread under the override', () => {
+  registerPlugins({
+    'bad-display': /** @type {any} */ ({ ...pluginBody({ id: 'bad-display' }), display: 'screen' }),
+  });
+  try {
+    const resolved = resolveBody('bad-display', { display: { caption: { lines: 2, maxChars: 40 } } });
+    assert.deepEqual(resolved.display, { caption: { lines: 2, maxChars: 40 } });
+  } finally {
+    registerPlugins({});
+  }
 });
 
 test('five templates say what today says: same actions, same names', () => {
@@ -280,6 +313,48 @@ test('a display needs a screen, and caption values are positive integers', () =>
     displayProblem({ ...pet, display: { anims: 'pet', caption: { lines: 2, maxChars: 0 } } }) ?? '',
     /maxChars/,
   );
+});
+
+test('a screen-less body may keep a bare caption removal, but not an anims or a caption', () => {
+  const none = resolveBody('none');
+  // Closing a caption on a screen body writes `{ caption: null }`; switching to
+  // a voice-only body must not then refuse the character for holding it.
+  const removed = resolveBody('none', { display: { caption: null } });
+  assert.equal(displayProblem(removed), null);
+  assert.equal(crossProblem(removed), null);
+  assert.equal(bodyProblem(removed), null);
+
+  // An absent caption is the same removal.
+  assert.equal(displayProblem({ ...none, display: { caption: undefined } }), null);
+
+  // Anything that would actually draw still needs the glass.
+  assert.match(displayProblem({ ...none, display: { anims: 'pet' } }) ?? '', /screen/);
+  assert.match(
+    displayProblem({ ...none, display: { caption: { lines: 2, maxChars: 40 } } }) ?? '',
+    /screen/,
+  );
+});
+
+test('caption values are bounded the way the preview route reads them', () => {
+  const pet = row();
+  assert.match(
+    displayProblem({ ...pet, display: { caption: { lines: 5, maxChars: 40 } } }) ?? '',
+    /lines must be a whole number from 1 to 4/,
+  );
+  assert.match(
+    displayProblem({ ...pet, display: { caption: { lines: 2, maxChars: 201 } } }) ?? '',
+    /maxChars must be a whole number from 10 to 200/,
+  );
+});
+
+test('caption null removes the caption and keeps the animation', () => {
+  const pet = row();
+  const display = { anims: 'pet', caption: null };
+  assert.equal(displayProblem({ ...pet, display }), null);
+  assert.equal(bodyProblem({ ...pet, display }), null);
+  const resolved = resolveBody('pet', { display });
+  assert.equal(resolved.display?.anims, 'pet');
+  assert.equal(resolved.display?.caption, null);
 });
 
 test('the four checks compose into bodyProblem', () => {

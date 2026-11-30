@@ -98,9 +98,14 @@ from an action of your own.
 - `tools.examples` are the model's tools: the action list the character may
   adopt at install. `tools.triggers` maps a physical event (`shake`, `button`)
   to one of those actions.
-- `display` (`anims`, and an optional `caption` with `lines`/`maxChars`) needs
-  `show` and the `screen` channel; `constraints` are the hardware facts the model
-  must keep, one string each.
+- `display` needs `show` and the `screen` channel, and has two parts: `anims`
+  names the animation, and `caption` — `{ "lines": 2, "maxChars": 40 }` — is the
+  optional text layer the brain draws over it. A body with no `caption` shows
+  no reply text. `"caption": null` is the removal sentinel: it clears a caption
+  an override added without touching `anims`, while `display: null` removes the
+  whole display, animation included. `displayProblem` refuses a caption that is
+  not an object of two positive whole numbers. `constraints` are the hardware
+  facts the model must keep, one string each.
 
 ### The nine ops
 

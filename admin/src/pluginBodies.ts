@@ -141,6 +141,10 @@ function asPlugin(value: unknown): PluginBody | null {
  * @param {PluginBody} p @returns {Body}
  */
 export function pluginBody(p: PluginBody): BenchBody {
+  // The manifest's display is part of the body the brain resolved, and the
+  // page needs it to show a server-enabled caption instead of an empty one.
+  // It lives at the manifest's top level (normalizeManifest keeps it there).
+  const display = p.manifest?.display;
   return {
     ...TEMPLATES.none,
     id: p.id,
@@ -153,6 +157,7 @@ export function pluginBody(p: PluginBody): BenchBody {
     resources: p.resources,
     parts: p.parts,
     actions: p.examples,
+    ...(display !== undefined ? { display: structuredClone(display) } : {}),
     ...(p.wiring ? { wiring: structuredClone(p.wiring) } : {}),
     ...(p.note ? { note: { ...p.note } } : {}),
     ...(p.manifest ? { manifest: structuredClone(p.manifest) } : {}),
