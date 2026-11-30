@@ -118,34 +118,24 @@ export function loadModules(dir = join(ROOT, 'modules')) {
 }
 
 /**
- * The body a module becomes on disk. Examples, wiring and the note are what the
- * module says to a person rather than what the brain runs, but they travel with
- * it: a body whose wiring was dropped at install is a body the workbench cannot
- * draw, and the next catalogue read could not tell where its project went.
+ * The body a module becomes on disk: the normalized v2 manifest, written whole
+ * the way `saveBody` writes one. Examples, wiring, the note, display,
+ * constraints, triggers and the hardware sections all travel with it — a body
+ * whose display or capabilities were dropped at install would resolve as a
+ * voice-only body, and the next catalogue read could not tell what it lost.
  *
- * The catalogue may hold a v1 flat manifest or a v2 sectioned one, so the
- * fields are read from the normalized sections; the file written is the flat
- * shape the repository has always installed (a save from the bench is where a
- * v2 body comes from). Each optional field is written only when the manifest
- * has it, so a hand-written module keeps the shape it was written in.
+ * The catalogue may hold a v1 flat manifest or a v2 sectioned one; normalizing
+ * once gives both the same file. Keys this stage does not know stay: dropping
+ * an author's field silently is data loss, and `bodyFrom` ignores what it does
+ * not read. The clone keeps the catalogue's own object and the registry's body
+ * from sharing structure with the file just written.
  * @param {ModuleManifest} manifest
  * @returns {Record<string, unknown>}
  */
 function pluginFields(manifest) {
   const read = normalizeManifest(manifest);
   const m = 'manifest' in read ? read.manifest : /** @type {any} */ (manifest);
-  const hardware = m.hardware ?? {};
-  const tools = m.tools ?? {};
-  return {
-    id: m.id,
-    label: { en: m.label.en, zh: m.label.zh },
-    parts: [...m.parts],
-    resources: structuredClone(hardware.resources),
-    commands: structuredClone(tools.commands),
-    ...(tools.examples ? { examples: structuredClone(tools.examples) } : {}),
-    ...(m.wiring ? { wiring: structuredClone(m.wiring) } : {}),
-    ...(m.note ? { note: { ...m.note } } : {}),
-  };
+  return structuredClone(m);
 }
 
 /**

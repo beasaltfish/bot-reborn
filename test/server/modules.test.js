@@ -93,11 +93,56 @@ test('a v2 module.json loads and installs the body it describes', (t) => {
   const out = installModule('led-v2', { modules, bodiesDir });
   if ('error' in out) assert.fail(out.error);
   const written = JSON.parse(readFileSync(join(bodiesDir, 'led-v2', 'body.json'), 'utf8'));
-  assert.deepEqual(written.resources, flat.resources);
-  assert.deepEqual(written.commands, flat.commands);
-  assert.deepEqual(written.examples, flat.examples);
+  // The install writes the v2 manifest, not the flat spelling it read.
+  assert.deepEqual(written.hardware.resources, flat.resources);
+  assert.deepEqual(written.tools.commands, flat.commands);
+  assert.deepEqual(written.tools.examples, flat.examples);
   assert.deepEqual(written.wiring, flat.wiring);
   assert.equal(out.body.id, 'led-v2');
+});
+
+test('installing a v2 module keeps display, constraints, triggers and capabilities', (t) => {
+  const flat = ledManifest();
+  const v2 = {
+    id: 'led-screen',
+    label: { en: 'LED screen', zh: 'LED 屏幕' },
+    parts: flat.parts,
+    hardware: {
+      capabilities: ['hear', 'speak', 'show'],
+      ways: [{ source: 'board', needs: [{ part: 'board' }, { part: 'mic' }, { part: 'amp' }, { part: 'screen' }] }],
+      channels: ['audio-in', 'audio-out', 'screen'],
+      resources: flat.resources,
+      vendor: 'acme',
+    },
+    tools: {
+      commands: flat.commands,
+      examples: flat.examples,
+      triggers: [{ on: 'button', action: 'light_up' }],
+    },
+    display: { anims: 'pet', caption: { lines: 2, maxChars: 40 } },
+    constraints: ['You cannot move.'],
+    wiring: flat.wiring,
+    note: flat.note,
+  };
+  const dir = tempModules({ 'led-screen': v2 }, t);
+  const { modules, problems } = loadModules(dir);
+  assert.deepEqual(problems, []);
+
+  const bodiesDir = tempBodies(t);
+  const out = installModule('led-screen', { modules, bodiesDir });
+  if ('error' in out) assert.fail(out.error);
+  const written = JSON.parse(readFileSync(join(bodiesDir, 'led-screen', 'body.json'), 'utf8'));
+  // Every section and the unknown key inside hardware survive the write.
+  assert.deepEqual(written, v2);
+  assert.equal(written.hardware.vendor, 'acme');
+
+  // And the body the brain resolved reads those sections, not voice-only.
+  const body = pluginBodies()['led-screen'];
+  assert.deepEqual(body.capabilities, ['hear', 'speak', 'show']);
+  assert.deepEqual(body.channels, ['audio-in', 'audio-out', 'screen']);
+  assert.deepEqual(body.triggers, [{ on: 'button', action: 'light_up' }]);
+  assert.deepEqual(body.display, v2.display);
+  assert.deepEqual(body.constraints, v2.constraints);
 });
 
 test('install writes the whole manifest and registers the body', (t) => {
@@ -105,12 +150,17 @@ test('install writes the whole manifest and registers the body', (t) => {
   const out = installModule('led-module', { modules: loadModules(REPO_MODULES).modules, bodiesDir: dir });
   if ('error' in out) assert.fail(out.error);
   const written = JSON.parse(readFileSync(join(dir, 'led-module', 'body.json'), 'utf8'));
-  // An installed body with no wiring is a body the workbench cannot draw.
+  // An installed body with no wiring is a body the workbench cannot draw. The
+  // file is the v2 manifest: four sections plus what a person reads.
   assert.deepEqual(Object.keys(written).sort(),
-    ['commands', 'examples', 'id', 'label', 'note', 'parts', 'resources', 'wiring']);
+    ['hardware', 'id', 'label', 'note', 'parts', 'tools', 'wiring']);
   assert.equal(written.wiring.links.length, 3);
-  assert.equal(written.examples.length, 2);
-  assert.equal(written.note.en, LED.note.en);
+  assert.equal(written.tools.examples.length, 2);
+  assert.equal(written.tools.commands.length, 2);
+  // The manifest named no hardware, so the normalized file is the voice-only
+  // shape the loader would have supplied anyway.
+  assert.deepEqual(written.hardware.capabilities, ['hear', 'speak']);
+  assert.deepEqual(written.note.en, LED.note.en);
   assert.equal(written.id, 'led-module');
   assert.equal(out.body.id, 'led-module');
   assert.equal(out.examples.length, 2);

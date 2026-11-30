@@ -86,7 +86,12 @@ const MANIFESTS = new Map();
  * @returns {Record<string, Record<string, any>>}
  */
 export function pluginManifests() {
-  return Object.fromEntries(MANIFESTS);
+  // A real copy, not just a new map: the values are the file the brain may
+  // write on the next save, so sharing a nested `hardware` or `tools` object
+  // would let a caller edit it without writing anything.
+  return Object.fromEntries(
+    [...MANIFESTS].map(([id, manifest]) => [id, structuredClone(manifest)]),
+  );
 }
 
 /**
