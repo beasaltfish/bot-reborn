@@ -349,6 +349,56 @@ describe('BodyTab', () => {
     expect(card.getByText(/ESP32-S3 board · SPI colour screen/)).toBeVisible();
   });
 
+  it('derives the channels of a plugin that declares show without them', async () => {
+    // The loader strips default channels the file never wrote, so `/api/bodies`
+    // can send `show` with no `screen` channel. The page must derive the same
+    // channels the server normalizer would, or `bodyProblem` refuses a body the
+    // brain accepted and the card cannot be picked.
+    const row = {
+      id: 'show-plugin',
+      label: { en: 'Show plugin', zh: '显示插件' },
+      commands: [],
+      resources: [],
+      manifest: {
+        id: 'show-plugin',
+        hardware: {
+          capabilities: ['hear', 'speak', 'show'],
+          ways: [{ source: 'board', needs: [{ part: 'board' }, { part: 'screen' }] }],
+        },
+      },
+    };
+    fetchMock({ '/api/bodies': [row] });
+    const update = vi.fn();
+    renderTab(detail('none'), update);
+    await userEvent.click(await screen.findByRole('radio', { name: /show plugin/i }));
+    expect(update).toHaveBeenCalledWith({ config: { body: { id: 'show-plugin', template: 'show-plugin' } } });
+    expect(screen.queryByRole('status')).toBeNull();
+  });
+
+  it('renders a plugin way that names no needs', async () => {
+    // `needs` is optional in a manifest way; a row without it must draw an
+    // empty shopping list, not throw.
+    const row = {
+      id: 'bare-way',
+      label: { en: 'Bare way', zh: '无需求' },
+      commands: [],
+      resources: [],
+      manifest: {
+        id: 'bare-way',
+        hardware: {
+          capabilities: ['hear', 'speak'],
+          ways: [{ source: 'board' }],
+          channels: ['audio-in', 'audio-out'],
+        },
+      },
+    };
+    fetchMock({ '/api/bodies': [row] });
+    renderTab(detail());
+    const radio = await screen.findByRole('radio', { name: /bare way/i });
+    const card = within(radio.closest('label') as HTMLElement);
+    expect(card.getByText('nothing')).toBeVisible();
+  });
+
   it('picking a plugin body writes its id and the template it follows', async () => {
     fetchMock({ '/api/bodies': [SERVO] });
     const update = vi.fn();

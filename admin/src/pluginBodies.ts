@@ -63,6 +63,25 @@ function hardwareOf(value: unknown): Record<string, any> {
     : {};
 }
 
+/** The channel each capability needs; `move` rides the motors, not a channel. */
+const CHANNEL_OF: Record<string, string | undefined> = {
+  hear: 'audio-in', speak: 'audio-out', show: 'screen',
+};
+
+/**
+ * The channels a capability list implies, once each. The server normalizes a
+ * manifest the same way; doing it again here is what keeps a `show` body
+ * selectable when `/api/bodies` sent capabilities but no channels (the loader
+ * strips defaults the file did not declare).
+ * @returns {string[] | null} null when there is no list to derive from
+ */
+function channelsOf(capabilities: unknown): string[] | null {
+  if (!Array.isArray(capabilities)) return null;
+  return [...new Set(capabilities
+    .map((capability) => CHANNEL_OF[String(capability)])
+    .filter((channel): channel is string => channel !== undefined))];
+}
+
 /**
  * One entry, if it has what a body and a card need. The brain validates every
  * plugin at load, so this is only the page refusing to crash on a shape from an
@@ -88,18 +107,19 @@ function asPlugin(value: unknown): PluginBody | null {
     ? row.manifest as Record<string, any>
     : undefined;
   const hardware = hardwareOf(manifest);
+  const capabilities = Array.isArray(hardware.capabilities)
+    ? hardware.capabilities as Body['capabilities']
+    : [...TEMPLATES.none.capabilities];
   return {
     id: row.id,
     label,
-    capabilities: Array.isArray(hardware.capabilities)
-      ? hardware.capabilities as Body['capabilities']
-      : [...TEMPLATES.none.capabilities],
+    capabilities,
     ways: Array.isArray(hardware.ways)
       ? structuredClone(hardware.ways) as Body['ways']
       : structuredClone(TEMPLATES.none.ways),
     channels: Array.isArray(hardware.channels)
       ? hardware.channels as Body['channels']
-      : [...TEMPLATES.none.channels],
+      : (channelsOf(capabilities) ?? [...TEMPLATES.none.channels]) as Body['channels'],
     commands: commands as PluginBody['commands'],
     resources: resources as PluginBody['resources'],
     parts: strings(row.parts),
