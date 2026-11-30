@@ -4,9 +4,10 @@
 // reads; the sample text and size exist only to draw a preview before the body
 // is online, and are never written to the character.
 //
-// Off is `caption: undefined` rather than `display: null`: the latter would
-// remove the template's animation too, and a PATCH merges, so the key must be
-// named to be dropped. `anims` is spread back in for the same reason.
+// Off is `caption: null`, the removal sentinel: a PATCH merges, so an absent
+// key would leave the old caption object on disk, and `display: null` would
+// remove the template's animation too. `anims` is spread back in for the same
+// reason.
 import { useEffect, useRef, useState } from 'react';
 import { t } from './i18n';
 import type { BodyDisplay, Patch } from './types';
@@ -25,7 +26,7 @@ export function DisplayEditor({ display, hasScreen, update }: {
   update(p: Patch): void;
 }) {
   const seed = display?.caption;
-  const [on, setOn] = useState(seed !== undefined);
+  const [on, setOn] = useState(seed != null);
   const [lines, setLines] = useState(seed?.lines ?? 2);
   const [maxChars, setMaxChars] = useState(seed?.maxChars ?? 40);
   // Preview-only state: a sample sentence, the frame it is drawn on, and the
@@ -44,8 +45,8 @@ export function DisplayEditor({ display, hasScreen, update }: {
     }
   }, []);
 
-  /** Write the override. Off names `caption` so the merge drops it, and keeps
-   * every other key of the display (`anims`) intact. */
+  /** Write the override. Off names `caption: null` so the merge replaces the
+   * old limits, and keeps every other key of the display (`anims`) intact. */
   const write = (next: { on: boolean; lines: number; maxChars: number }) => {
     const base = display ?? {};
     update({
@@ -53,7 +54,7 @@ export function DisplayEditor({ display, hasScreen, update }: {
         body: {
           display: next.on
             ? { ...base, caption: { lines: next.lines, maxChars: next.maxChars } }
-            : { ...base, caption: undefined },
+            : { ...base, caption: null },
         },
       },
     });

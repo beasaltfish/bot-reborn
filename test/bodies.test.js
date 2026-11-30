@@ -282,6 +282,16 @@ test('a display needs a screen, and caption values are positive integers', () =>
   );
 });
 
+test('caption null removes the caption and keeps the animation', () => {
+  const pet = row();
+  const display = { anims: 'pet', caption: null };
+  assert.equal(displayProblem({ ...pet, display }), null);
+  assert.equal(bodyProblem({ ...pet, display }), null);
+  const resolved = resolveBody('pet', { display });
+  assert.equal(resolved.display?.anims, 'pet');
+  assert.equal(resolved.display?.caption, null);
+});
+
 test('the four checks compose into bodyProblem', () => {
   const pet = row();
   assert.equal(hardwareProblem(pet), null);

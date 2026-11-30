@@ -2,9 +2,14 @@
 // manifest: these tests drive it through `BodyTab`, because what it writes and
 // what it reads only make sense beside `resolveBody`.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { BodyTab } from './BodyTab';
+import { bodyProblem, resolveBody } from '../../core/bodies.js';
+import { characterById, createCharacter, patchCharacter } from '../../server/characters.js';
 import type { Detail, Patch } from './types';
 
 const detail = (id: 'pet' | 'none' = 'pet'): Detail => ({
@@ -61,6 +66,14 @@ describe('Display editor', () => {
     });
   });
 
+  it('reads a stored caption null as off', () => {
+    stubBrain();
+    const d = detail('pet');
+    d.config.body.display = { anims: 'pet', caption: null };
+    render(<BodyTab detail={d} update={vi.fn()} />);
+    expect(screen.getByRole('checkbox', { name: /caption/i })).not.toBeChecked();
+  });
+
   it('turning the caption off removes it and keeps the animation', async () => {
     stubBrain();
     const d = detail('pet');
@@ -68,9 +81,35 @@ describe('Display editor', () => {
     const update = vi.fn();
     render(<BodyTab detail={d} update={update} />);
     await userEvent.click(screen.getByRole('checkbox', { name: /caption/i }));
-    const display = (update.mock.calls[0][0] as Patch).config?.body?.display;
-    expect(display?.anims).toBe('pet');
-    expect(display?.caption).toBeUndefined();
+    // The removal sentinel is null, not undefined: JSON would drop an absent
+    // key and the server's deepMerge would keep the old caption object.
+    expect((update.mock.calls[0][0] as Patch).config?.body?.display).toEqual({
+      anims: 'pet', caption: null,
+    });
+  });
+
+  it('a saved removal survives the server merge and the next load', () => {
+    // The real path: what DisplayEditor writes, then patchCharacter's deepMerge,
+    // then the read a reconnect does. `caption: null` replaces the object;
+    // `anims` is still there beside it.
+    const dir = mkdtempSync(join(tmpdir(), 'bot-reborn-caption-'));
+    try {
+      const c = createCharacter('Rex', dir);
+      patchCharacter(c.path, {
+        config: { body: { id: 'pet', display: { anims: 'pet', caption: { lines: 2, maxChars: 40 } } } },
+      });
+      patchCharacter(c.path, { config: { body: { display: { anims: 'pet', caption: null } } } });
+
+      const saved = characterById(c.id, dir);
+      if (!saved) throw new Error('the character did not load back');
+      expect(saved.config.body.display).toEqual({ anims: 'pet', caption: null });
+      const resolved = resolveBody(saved.config.body.id, saved.config.body);
+      expect(resolved.display?.anims).toBe('pet');
+      expect(resolved.display?.caption).toBeNull();
+      expect(bodyProblem(resolved)).toBeNull();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('changing a limit while the caption is on writes the new override', async () => {

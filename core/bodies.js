@@ -62,8 +62,10 @@ import { DEFAULT_PERSONA } from './persona.js';
  */
 /**
  * What the screen draws: `anims` names a render source, `caption` is the
- * optional text layer and its two limits.
- * @typedef {{ anims?: string, caption?: { lines: number, maxChars: number } }} Display
+ * optional text layer and its two limits. `caption: null` is the removal
+ * sentinel: it clears an override's caption without touching `anims`, while
+ * `display: null` removes the whole display (animation included).
+ * @typedef {{ anims?: string, caption?: { lines: number, maxChars: number } | null }} Display
  */
 /**
  * The old prompt pair. A body no longer carries it; `core/config.js` reads it
@@ -804,7 +806,7 @@ export function triggersProblem(body) {
  * One sentence saying what is wrong with what the screen draws, or null. A
  * body without a `screen` channel has nowhere to put a display; a caption is
  * two positive limits, because a zero-line or zero-character layer can never
- * be drawn.
+ * be drawn. `caption: null` is the removal sentinel and reads as no caption.
  * @param {any} body
  * @returns {string | null}
  */
@@ -820,7 +822,7 @@ export function displayProblem(body) {
   if (display.anims !== undefined && (typeof display.anims !== 'string' || display.anims.trim() === '')) {
     return `${id}: display.anims is not a name`;
   }
-  if (display.caption !== undefined) {
+  if (display.caption !== undefined && display.caption !== null) {
     const caption = display.caption;
     if (!caption || typeof caption !== 'object' || Array.isArray(caption)) {
       return `${id}: display.caption is not an object`;
