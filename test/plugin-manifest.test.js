@@ -218,6 +218,12 @@ test('an i2c driver is a non-empty name', () => {
   assert.match(manifestProblem(m) ?? '', /i2c "env" driver must be a name/);
 });
 
+test('an i2c driver this brain cannot decode is refused at load', () => {
+  // A typo used to load and then read bytes nobody could interpret.
+  const m = { ...env(), resources: [{ ...env().resources[0], driver: 'sht31' }, env().resources[1]] };
+  assert.match(manifestProblem(m) ?? '', /i2c "env" driver "sht31" is not one this brain knows/);
+});
+
 test('two resources with one name are refused, whatever their kinds', () => {
   const m = { ...env(), resources: [env().resources[0], { ...env().resources[1], name: 'env' }] };
   assert.match(manifestProblem(m) ?? '', /two resources are called env/);

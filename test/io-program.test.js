@@ -138,6 +138,29 @@ test('a valid i2c command expands to its target and byte count', () => {
   ]);
 });
 
+test('a program ending in an i2c read reports that resource’s driver', () => {
+  /** @type {import('../core/io-program.js').Command} */
+  const command = {
+    name: 'env_read', timeoutMs: 900, returns: true,
+    run: [
+      { op: 'i2c.write', args: { target: 'env', write: [0x88] } },
+      { op: 'i2c.read', args: { target: 'env', read: 26 } },
+      { op: 'i2c.write', args: { target: 'env', write: [0xf7] } },
+      { op: 'i2c.read', args: { target: 'env', read: 8 } },
+    ],
+  };
+  assert.equal(expandCommand(command, {}, buses).decode, 'bme280');
+
+  // A resource with no driver returns raw bytes: there is no decoder to name.
+  const plain = { kind: 'i2c', name: 'plain', sda: 10, scl: 11, address: 119 };
+  const raw = { ...command, run: [{ op: 'i2c.read', args: { target: 'plain', read: 2 } }] };
+  assert.equal(expandCommand(raw, {}, [...buses, plain]).decode, undefined);
+
+  // A pin read never names a driver.
+  const gpio = { ...command, run: [{ op: 'pin.read', args: { pin: 'button' } }] };
+  assert.equal(expandCommand(gpio, {}, buses).decode, undefined);
+});
+
 test('adc.read expands to its resource and carries no safe', () => {
   /** @type {import('../core/io-program.js').Command} */
   const command = {
@@ -302,7 +325,7 @@ test('a read is bounded by the command’s timeout, not by the link’s 5 s', ()
   assert.equal(expandCommand(quick, {}, resources).ops[0].timeoutMs, 50);
 });
 
-test('returns is exactly one read, and it is the last step', () => {
+test('returns needs a read at the end, and every read is part of its result', () => {
   // The one legal shape: work first, then the value that comes back.
   /** @type {import('../core/io-program.js').Command} */
   const ok = {
@@ -318,21 +341,19 @@ test('returns is exactly one read, and it is the last step', () => {
   // `returns` with nothing to return.
   assert.match(
     commandProblem({ ...point, returns: true }, resources) ?? '',
-    /returns needs exactly one read at the end/,
+    /returns needs a read at the end/,
   );
 
-  // Two reads cannot both be the value.
-  assert.match(
-    commandProblem({
-      ...point,
-      returns: true,
-      run: [
-        { op: 'pin.read', args: { pin: 'button' } },
-        { op: 'pin.read', args: { pin: 'button' } },
-      ],
-    }, resources) ?? '',
-    /returns needs exactly one read at the end/,
-  );
+  // Two reads are one result, in order: a calibration and a measurement for a
+  // driver, or the list the model reads without one.
+  assert.equal(commandProblem({
+    ...point,
+    returns: true,
+    run: [
+      { op: 'pin.read', args: { pin: 'button' } },
+      { op: 'pin.read', args: { pin: 'button' } },
+    ],
+  }, resources), null);
 
   // A read that is not the last step runs for nothing.
   assert.match(
@@ -344,7 +365,7 @@ test('returns is exactly one read, and it is the last step', () => {
         { op: 'pin.write', args: { pin: 'sig', level: 1 } },
       ],
     }, resources) ?? '',
-    /returns needs exactly one read at the end/,
+    /returns needs a read at the end/,
   );
 
   // The reverse: a read nobody receives is a value silently swallowed.

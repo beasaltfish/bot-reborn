@@ -67,8 +67,12 @@ export const IO_OPS = /** @type {const} */ ([
 /** Ops that drive a pin, and so must be revocable with a `safe`. */
 const WRITES = new Set(['pin.write', 'pwm']);
 
-/** Ops that read a value back. Only the last step of a `returns` command may. */
+/** Ops that read a value back. A `returns` command ends on one, and may read
+ * more before it as data for that result. */
 const READS = new Set(['pin.read', 'i2c.read', 'adc.read', 'device.sample']);
+
+/** The same set, as a copy, for callers that collect a program's read values. */
+export const READ_OPS = new Set(READS);
 
 /** The bound on how long one command may hold the body. */
 const TIMEOUT_MS = { min: 1, max: 5000 };
@@ -330,16 +334,17 @@ export function commandProblem(command, resources) {
     if ('problem' in checked) return checked.problem;
   }
 
-  // `returns` is a promise about the result: exactly one read, and it is what
-  // the command ends on. Two reads would have to choose which value comes
-  // back; a read before the end would be run for nothing. And the reverse: a
-  // read nobody receives is a value silently dropped, so a command that ends
-  // in one must say `returns`.
+  // `returns` is a promise about the result: the command ends on a read, and
+  // every read before it is data for that result. A single read is the whole
+  // value; two are a calibration and a measurement, which a driver names and
+  // the brain decodes, or (without one) the list the model reads. And the
+  // reverse: a read nobody receives is a value silently dropped, so a command
+  // that ends in one must say `returns`.
   const last = command.run[command.run.length - 1];
   const reads = command.run.filter((step) => READS.has(step.op)).length;
   if (command.returns === true) {
-    if (reads !== 1 || !READS.has(last?.op)) {
-      return 'returns needs exactly one read at the end';
+    if (reads < 1 || !READS.has(last?.op)) {
+      return 'returns needs a read at the end';
     }
   } else if (last && READS.has(last.op)) {
     return 'a trailing read needs returns';
@@ -486,10 +491,16 @@ function applyMap(value, map) {
  * `pwm`'s `map` becomes `us` and its `value`/`map` arguments are consumed; with
  * no map the value already is `us`. A non-finite input or output is a refusal,
  * never `NaN` on the wire.
+ *
+ * When the program ends on an `i2c.read` whose resource names a driver, the
+ * result also carries that driver's name: the raw bytes are the whole
+ * program's answer, and only the caller that asked can decode them. A device
+ * resource's `driver` is not this hook — a `device.sample` already returns a
+ * value, not bytes.
  * @param {Command} command
  * @param {Record<string, unknown>} given
  * @param {Resource[]} resources
- * @returns {{ ops: Op[], drop?: string }}
+ * @returns {{ ops: Op[], drop?: string, decode?: string }}
  */
 export function expandCommand(command, given, resources) {
   const problem = commandProblem(command, resources);
@@ -501,11 +512,14 @@ export function expandCommand(command, given, resources) {
 
   /** @type {Op[]} */
   const ops = [];
+  /** @type {Resource | undefined} */
+  let lastTarget;
   for (const step of command.run) {
     const { op } = step;
     const checked = checkStep(step, resources);
     if ('problem' in checked) return { ops: [], drop: checked.problem };
     const { resource } = checked;
+    lastTarget = resource;
 
     // A device op has no pin and no substituted data in v1: it names the
     // driver's resource. A sample's result is the command's value; a measure
@@ -580,5 +594,13 @@ export function expandCommand(command, given, resources) {
     }
     ops.push({ op, args, timeoutMs: command.timeoutMs });
   }
-  return { ops };
+  // Only the last step's resource can name the whole result: a program that
+  // reads the calibration and then the measurement is decoded once, by the
+  // device the last read came from.
+  const lastStep = command.run[command.run.length - 1];
+  const decode = lastStep?.op === 'i2c.read' && lastTarget?.kind === 'i2c'
+    && typeof lastTarget.driver === 'string'
+    ? lastTarget.driver
+    : undefined;
+  return decode === undefined ? { ops } : { ops, decode };
 }

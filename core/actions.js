@@ -291,15 +291,16 @@ export function expand(action, args, opts = {}) {
         continue;
       }
       const given = asRecord(fill(step.args ?? {}, args, null));
-      const { ops, drop } = expandCommand(command, given, resources);
+      const { ops, drop, decode } = expandCommand(command, given, resources);
       if (drop) {
         dropped.push({ where: at(i), value: step, expect: drop });
         continue;
       }
-      for (const op of ops) {
+      for (const [j, op] of ops.entries()) {
         // A read carries no `safe`: there is nothing to restore, and an
         // `undefined` key on the op would be one more field every reader has to
-        // know is meaningless.
+        // know is meaningless. The driver name rides only the last step,
+        // because it names the program's whole result, not one op of it.
         steps.push({
           verb: 'io',
           args: {
@@ -307,6 +308,7 @@ export function expand(action, args, opts = {}) {
             args: op.args,
             ...(op.safe === undefined ? {} : { safe: op.safe }),
             timeoutMs: op.timeoutMs,
+            ...(j === ops.length - 1 && decode !== undefined ? { decode } : {}),
           },
         });
       }

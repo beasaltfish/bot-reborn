@@ -7,6 +7,7 @@
 // trusted, and answers with a phrase or null. Nothing throws.
 
 import { commandProblem } from './io-program.js';
+import { driverNames } from './drivers/index.js';
 import { behaviorsProblem } from './behaviors.js';
 import { TEMPLATES, bodyProblem, toolsProblem, triggersProblem } from './bodies.js';
 
@@ -126,10 +127,16 @@ export function resourcesProblem(resources) {
       if (resource.speed !== undefined && (!Number.isInteger(resource.speed) || resource.speed <= 0)) {
         return `i2c "${resource.name}" speed must be a positive whole number`;
       }
-      // The name is checked again when the driver registry lands; at this stage
-      // a name is data, and a typo is a stage-2 problem rather than a bad shape.
-      if (resource.driver !== undefined && !isText(resource.driver)) {
-        return `i2c "${resource.name}" driver must be a name`;
+      // The name must be a decoder this brain actually has: a typo used to
+      // load and then read bytes nobody could interpret. No driver at all is
+      // allowed — the program then returns its raw bytes.
+      if (resource.driver !== undefined) {
+        if (!isText(resource.driver)) {
+          return `i2c "${resource.name}" driver must be a name`;
+        }
+        if (!driverNames().includes(resource.driver)) {
+          return `i2c "${resource.name}" driver "${resource.driver}" is not one this brain knows`;
+        }
       }
       continue;
     }

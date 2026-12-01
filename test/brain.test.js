@@ -680,6 +680,134 @@ test('a write-then-read command runs both ops, and the model gets the read', asy
   assert.equal(tool.content, '1', 'the result is the read, not null');
 });
 
+/**
+ * The BME280's two reads as raw bytes: the datasheet's worked temperature and
+ * pressure example, with H1 set. 26 bytes is the 0x88..0xA1 calibration block.
+ * @returns {{ calibration: number[], sample: number[] }}
+ */
+function bme280Bytes() {
+  const calibration = new Array(26).fill(0);
+  /** @param {number} at @param {number} value */
+  const u16 = (at, value) => {
+    calibration[at] = value & 0xff;
+    calibration[at + 1] = (value >> 8) & 0xff;
+  };
+  u16(0, 27504); u16(2, 26435); u16(4, -1000);
+  u16(6, 36477); u16(8, -10685); u16(10, 3024); u16(12, 2855);
+  u16(14, 140); u16(16, -7); u16(18, 15500); u16(20, -14600); u16(22, 6000);
+  calibration[25] = 75;
+  const pressure = 415148;
+  const temperature = 519888;
+  return {
+    calibration,
+    sample: [
+      (pressure >> 12) & 0xff, (pressure >> 4) & 0xff, (pressure & 0x0f) << 4,
+      (temperature >> 12) & 0xff, (temperature >> 4) & 0xff, (temperature & 0x0f) << 4,
+      128, 0,
+    ],
+  };
+}
+
+test('a returning read with a driver hands the model the decoded reading', async (t) => {
+  // Two reads are one program: calibration first, then the measurement. The
+  // driver names the whole program's result, and the wire never carries the
+  // hint — the specimen is still raw bytes.
+  const env = { kind: 'i2c', name: 'env', sda: 8, scl: 9, address: 118, driver: 'bme280' };
+  /** @type {import('../core/io-program.js').Command} */
+  const readEnv = {
+    name: 'read_env', timeoutMs: 900, returns: true,
+    run: [
+      { op: 'i2c.write', args: { target: 'env', write: [0x88] } },
+      { op: 'i2c.read', args: { target: 'env', read: 26 } },
+      { op: 'i2c.write', args: { target: 'env', write: [0xf7] } },
+      { op: 'i2c.read', args: { target: 'env', read: 8 } },
+    ],
+  };
+  registerPlugins({
+    'env-reader': pluginBody({ id: 'env-reader', commands: [readEnv], resources: [env] }),
+  });
+  t.after(() => registerPlugins({}));
+  const h = brainHarness({
+    id: 'env-reader',
+    actions: [{
+      name: 'read_env',
+      label: { en: 'Read the environment', zh: '读环境' },
+      say: 'Read the temperature, pressure and humidity.',
+      args: { type: 'object', properties: {} },
+      run: [{ command: 'read_env' }],
+      returns: true,
+    }],
+    reply: (/** @type {number} */ n) => (n === 1
+      ? say('', [{ id: 'p1', name: 'read_env', args: {} }])
+      : say('二十五度。')),
+  });
+  const { calibration, sample } = bme280Bytes();
+  /** @type {any[]} */
+  const sent = [];
+  (/** @type {any} */ (h.executor)).io = async (/** @type {any} */ op) => {
+    sent.push(op);
+    return op.op === 'i2c.read' ? (op.args.read === 26 ? calibration : sample) : undefined;
+  };
+
+  await h.brain.handle('读一下环境');
+  await flushMicrotasks();
+
+  assert.deepEqual(sent.map((op) => op.op), ['i2c.write', 'i2c.read', 'i2c.write', 'i2c.read'],
+    'both inspections and both reads run, in the command’s order');
+  assert.ok(sent.every((op) => !Object.hasOwn(op, 'decode')),
+    'the driver hint is stripped before the wire');
+  const tool = h.llm.calls[1].messages.find((/** @type {any} */ m) => m.role === 'tool');
+  const reading = JSON.parse(tool.content);
+  assert.equal(Number(reading.temperatureC.toFixed(2)), 25.08, 'the result is the decoded reading');
+  assert.ok(reading.pressureHpa > 900 && reading.pressureHpa < 1100);
+  assert.equal(reading.humidityPct, null, 'a 26-byte calibration has no humidity block');
+});
+
+test('a returning read without a driver hands the model the read values in order', async (t) => {
+  // No decoder means no invented engineering value: the model gets exactly the
+  // bytes the body sent, in the order the program read them.
+  const raw = { kind: 'i2c', name: 'raw', sda: 8, scl: 9, address: 119 };
+  /** @type {import('../core/io-program.js').Command} */
+  const readRaw = {
+    name: 'read_raw', timeoutMs: 300, returns: true,
+    run: [
+      { op: 'i2c.read', args: { target: 'raw', read: 2 } },
+      { op: 'i2c.read', args: { target: 'raw', read: 3 } },
+    ],
+  };
+  registerPlugins({
+    'raw-reader': pluginBody({ id: 'raw-reader', commands: [readRaw], resources: [raw] }),
+  });
+  t.after(() => registerPlugins({}));
+  const h = brainHarness({
+    id: 'raw-reader',
+    actions: [{
+      name: 'read_raw',
+      label: { en: 'Read raw bytes', zh: '读原始字节' },
+      say: 'Read the device’s raw bytes.',
+      args: { type: 'object', properties: {} },
+      run: [{ command: 'read_raw' }],
+      returns: true,
+    }],
+    reply: (/** @type {number} */ n) => (n === 1
+      ? say('', [{ id: 'p1', name: 'read_raw', args: {} }])
+      : say('读到了。')),
+  });
+  /** @type {any[]} */
+  const sent = [];
+  (/** @type {any} */ (h.executor)).io = async (/** @type {any} */ op) => {
+    sent.push(op);
+    return op.args.read === 2 ? [1, 2] : [3, 4, 5];
+  };
+
+  await h.brain.handle('读原始字节');
+  await flushMicrotasks();
+
+  const tool = h.llm.calls[1].messages.find((/** @type {any} */ m) => m.role === 'tool');
+  assert.equal(tool.content, JSON.stringify([[1, 2], [3, 4, 5]]));
+  assert.ok(sent.every((op) => !Object.hasOwn(op, 'decode')));
+});
+
 test('a read that fails is a result the model reads, not a failed turn', async (t) => {  registerPlugins({
     'my-reader': pluginBody({ id: 'my-reader', commands: [isPressedCommand], resources: readResources }),
   });
