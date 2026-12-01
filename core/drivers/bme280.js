@@ -9,17 +9,18 @@
 // form relies on 32-bit overflow that JavaScript does not have, so the double
 // form is the one that reproduces the sensor's own numbers here.
 //
-// Input is `[calibration, data]`, the two reads a program makes:
-// - `calibration` is registers 0x88..0xA1 (26 bytes: T1..T3, P1..P9, H1), the
-//   block the temperature and pressure compensation needs. It may be followed
-//   by the humidity block 0xE1..0xE7 (7 more bytes) when a program reads it;
-//   without that block the humidity calibration does not exist and humidity is
-//   reported as null rather than invented.
-// - `data` is the 0xF7..0xFE burst (8 bytes: pressure, temperature, humidity).
+// Input is the program's reads, in order:
+// - `[calibration, data]`: registers 0x88..0xA1 (26 bytes: T1..T3, P1..P9, H1)
+//   and the 0xF7..0xFE burst (8 bytes: pressure, temperature, humidity). The
+//   temperature and pressure compensation works; the humidity block is absent,
+//   so humidity is reported as null rather than invented.
+// - `[calibration, humidityCalibration, data]`: the same two reads with the
+//   humidity calibration 0xE1..0xE7 (7 bytes) between them. The two calibration
+//   blocks are not contiguous on the chip, so a program that wants humidity
+//   makes three reads: 0x88 for 26 bytes, 0xE1 for 7, and 0xF7 for 8.
 
 const TEMP_PRESS_BYTES = 26;
-const HUMIDITY_BLOCK_BYTES = 7;
-const CALIBRATION_BYTES = TEMP_PRESS_BYTES + HUMIDITY_BLOCK_BYTES;
+const HUMIDITY_BYTES = 7;
 const DATA_BYTES = 8;
 
 /** @typedef {{ temperatureC: number, pressureHpa: number, humidityPct: number | null }} Reading */
@@ -69,17 +70,25 @@ function round(value, places) {
 }
 
 /**
- * The two blocks a program read, or null when the value is not that pair.
+ * The blocks a program read, or null when the values are not that list.
  * @param {unknown[]} values
- * @returns {[number[], number[]] | null}
+ * @returns {{ calibration: number[], humidityCalibration: number[] | null, data: number[] } | null}
  */
 function blocksOf(values) {
-  if (values.length !== 2) return null;
-  const [calibration, data] = values;
-  if (!isByteList(calibration) || !isByteList(data)) return null;
-  if (calibration.length !== TEMP_PRESS_BYTES && calibration.length !== CALIBRATION_BYTES) return null;
-  if (data.length !== DATA_BYTES) return null;
-  return [calibration, data];
+  if (values.length === 2) {
+    const [calibration, data] = values;
+    if (!isByteList(calibration) || calibration.length !== TEMP_PRESS_BYTES) return null;
+    if (!isByteList(data) || data.length !== DATA_BYTES) return null;
+    return { calibration, humidityCalibration: null, data };
+  }
+  if (values.length === 3) {
+    const [calibration, humidityCalibration, data] = values;
+    if (!isByteList(calibration) || calibration.length !== TEMP_PRESS_BYTES) return null;
+    if (!isByteList(humidityCalibration) || humidityCalibration.length !== HUMIDITY_BYTES) return null;
+    if (!isByteList(data) || data.length !== DATA_BYTES) return null;
+    return { calibration, humidityCalibration, data };
+  }
+  return null;
 }
 
 /**
@@ -92,15 +101,14 @@ function blocksOf(values) {
  * @returns {Reading}
  */
 export function decode(values) {
-  if (!Array.isArray(values) || values.length !== 2) {
-    throw new Error('bme280 needs the calibration read and the data read');
+  if (!Array.isArray(values) || (values.length !== 2 && values.length !== 3)) {
+    throw new Error('bme280 needs calibration, an optional humidity calibration, and data');
   }
   const blocks = blocksOf(values);
   if (!blocks) {
-    throw new Error('bme280 needs 26 or 33 calibration bytes and 8 data bytes');
+    throw new Error('bme280 needs 26 calibration bytes, 7 humidity calibration bytes and 8 data bytes');
   }
-  const [calibration, data] = blocks;
-  const hasHumidity = calibration.length === CALIBRATION_BYTES;
+  const { calibration, humidityCalibration, data } = blocks;
 
   const t1 = u16(calibration, 0);
   const t2 = s16(calibration, 2);
@@ -147,15 +155,16 @@ export function decode(values) {
   }
   const pressureHpa = round(pressurePa / 100, 2);
 
-  // Humidity needs H2..H6 from the second calibration block; with only
-  // 0x88..0xA1 the sensor has not told us how to compensate it.
+  // Humidity needs H2..H6 from the separate 0xE1..0xE7 block; a two-read
+  // program did not ask for it, and the sensor has not told us how to
+  // compensate humidity without it.
   let humidityPct = null;
-  if (hasHumidity) {
-    const h2 = s16be(calibration, 26);
-    const h3 = calibration[28];
-    const h4 = s8(calibration[29]) * 16 + (calibration[30] & 0x0f);
-    const h5 = s8(calibration[31]) * 16 + (calibration[30] >> 4);
-    const h6 = s8(calibration[32]);
+  if (humidityCalibration) {
+    const h2 = s16be(humidityCalibration, 0);
+    const h3 = humidityCalibration[2];
+    const h4 = s8(humidityCalibration[3]) * 16 + (humidityCalibration[4] & 0x0f);
+    const h5 = s8(humidityCalibration[5]) * 16 + (humidityCalibration[4] >> 4);
+    const h6 = s8(humidityCalibration[6]);
 
     const hVar1 = tFine - 76800;
     const hVar2 = h4 * 64 + (h5 / 16384) * hVar1;

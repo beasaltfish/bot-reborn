@@ -19,12 +19,10 @@ function u16be(bytes, at, value) {
 /**
  * The datasheet's calibration example: T1/T2/T3 are the values its worked
  * temperature example uses; the pressure values are its worked pressure
- * example. A 26-byte array is the 0x88..0xA1 block; 33 bytes append the
- * 0xE1..0xE7 humidity block.
- * @param {{ humidity?: boolean }} [opts]
+ * example. These are the 26 bytes of registers 0x88..0xA1.
  */
-function calibration({ humidity = false } = {}) {
-  const bytes = new Array(humidity ? 33 : 26).fill(0);
+function calibration() {
+  const bytes = new Array(26).fill(0);
   u16le(bytes, 0, 27504); // dig_T1
   u16le(bytes, 2, 26435); // dig_T2
   u16le(bytes, 4, -1000); // dig_T3
@@ -38,14 +36,22 @@ function calibration({ humidity = false } = {}) {
   u16le(bytes, 20, -14600); // dig_P8
   u16le(bytes, 22, 6000); // dig_P9
   bytes[25] = 75; // dig_H1
-  if (humidity) {
-    u16be(bytes, 26, 362); // dig_H2, msb first
-    bytes[28] = 0; // dig_H3
-    bytes[29] = 313 >> 4; // dig_H4 msb
-    bytes[30] = ((50 & 0x0f) << 4) | (313 & 0x0f); // H5 lsb | H4 lsb
-    bytes[31] = 50 >> 4; // dig_H5 msb
-    bytes[32] = 30; // dig_H6
-  }
+  return bytes;
+}
+
+/**
+ * The humidity calibration, registers 0xE1..0xE7. It is a separate chip block,
+ * not contiguous with 0x88..0xA1, so a program that wants humidity reads it in
+ * its own burst. The values are the datasheet's example ones.
+ */
+function humidityCalibration() {
+  const bytes = new Array(7).fill(0);
+  u16be(bytes, 0, 362); // dig_H2, msb first
+  bytes[2] = 0; // dig_H3
+  bytes[3] = 313 >> 4; // dig_H4 msb
+  bytes[4] = ((50 & 0x0f) << 4) | (313 & 0x0f); // H5 lsb | H4 lsb
+  bytes[5] = 50 >> 4; // dig_H5 msb
+  bytes[6] = 30; // dig_H6
   return bytes;
 }
 
@@ -85,25 +91,29 @@ test('a 26-byte calibration carries no humidity block, so humidity is not claime
   assert.deepEqual(Object.keys(reading).sort(), ['humidityPct', 'pressureHpa', 'temperatureC']);
 });
 
-test('a 33-byte calibration includes the humidity block and decodes a percentage', () => {
-  const reading = decodeBme280([calibration({ humidity: true }), data()]);
+test('a separate humidity calibration block decodes a percentage', () => {
+  // The two calibration blocks are not contiguous on the chip: humidity is its
+  // own 0xE1..0xE7 read, between the temperature/pressure read and the data.
+  const reading = decodeBme280([calibration(), humidityCalibration(), data()]);
   assert.ok(typeof reading.humidityPct === 'number');
+  assert.ok(Number.isFinite(reading.humidityPct));
   assert.ok(reading.humidityPct >= 0 && reading.humidityPct <= 100);
 });
 
-test('a calibration or data block of the wrong length is refused with a sentence', () => {
+test('a calibration, humidity or data block of the wrong length is refused', () => {
+  const wrongLength = /bme280 needs 26 calibration bytes, 7 humidity calibration bytes and 8 data bytes/;
+  assert.throws(() => decodeBme280([calibration().slice(1), data()]), wrongLength);
+  assert.throws(() => decodeBme280([calibration(), data().slice(1)]), wrongLength);
   assert.throws(
-    () => decodeBme280([calibration().slice(1), data()]),
-    /bme280 needs 26 or 33 calibration bytes and 8 data bytes/,
+    () => decodeBme280([calibration(), humidityCalibration().slice(1), data()]),
+    wrongLength,
   );
-  assert.throws(
-    () => decodeBme280([calibration(), data().slice(1)]),
-    /bme280 needs 26 or 33 calibration bytes and 8 data bytes/,
-  );
-  assert.throws(
-    () => decodeBme280([calibration()]),
-    /calibration read and the data read/,
-  );
+});
+
+test('a values list that is not [calibration, data] is refused with a sentence', () => {
+  const shape = /bme280 needs calibration, an optional humidity calibration, and data/;
+  assert.throws(() => decodeBme280([calibration()]), shape);
+  assert.throws(() => decodeBme280([calibration(), humidityCalibration(), data(), []]), shape);
 });
 
 test('the registry decodes through the named driver and refuses an unknown name', () => {
