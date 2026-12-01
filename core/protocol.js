@@ -101,7 +101,7 @@ function namesResource(value) {
  * long as a servo frame or a hobby PWM pulse gets here; a larger `us` is an
  * arbitrary timer value, not a pulse this project models.
  */
-const MAX_PULSE_US = 20_000;
+export const MAX_PULSE_US = 20_000;
 
 /**
  * An i2c/adc op that also carries an address or a pin is reaching for hardware

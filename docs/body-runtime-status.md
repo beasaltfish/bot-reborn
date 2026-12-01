@@ -55,11 +55,6 @@ rebuild the context from the diff.
       the body's motors, audio, screen or IMU; its GPIO allowlist is the
       permission slip.
 - [ ] `bridge_io_release` on `on_lost` / unplug.
-- [ ] Device drivers for the four device ops: `bme280`, `hc-sr04`,
-      `tb6612fng`, `ws2812`, plus the composed `sonar-servo` and
-      `bme280-display`. These are **stage 4**, not 3b; none are in `bridge_io`
-      yet, and `device.sample`, `device.measure` and `device.write` are
-      simulator-only.
 - [ ] Firmware release/packaging for the bridge image, and the admin's board
       setup path to flash it (today it flashes `body.bin`).
 
@@ -67,15 +62,24 @@ rebuild the context from the diff.
 
 - [ ] LED module: install, adopt, say "turn on the light"; move the `led`
       resource and confirm the pin follows.
+- [ ] Protocol 2 body still falls back to the native templates; a plugin body
+      over protocol 2 still gets `bridge`.
+
+### 3. Stage 4: device drivers
+
+`device.sample`, `device.measure` and `device.write` stay simulator-only in
+stage 3a/3b and are **stage 4**, not part of the bridge app:
+
+- [ ] Device drivers for the four device ops: `bme280`, `hc-sr04`,
+      `tb6612fng`, `ws2812`, plus the composed `sonar-servo` and
+      `bme280-display`. None are in `bridge_io` yet.
 - [ ] BME280: `device.sample` returns temperature/humidity/pressure.
 - [ ] Sonar: `device.measure` triggers and the distance updates.
 - [ ] Servo: the composed `sonar-servo` moves on a distance change.
 - [ ] Motor and strip: `device.write` drives the TB6612/WS2812.
 - [ ] OLED: the composed `bme280-display` draws the readings.
-- [ ] Protocol 2 body still falls back to the native templates; a plugin body
-      over protocol 2 still gets `bridge`.
 
-### 3. Known simulator gaps
+### 4. Known simulator gaps
 
 - [ ] The live fixture is deliberately one fixed BME280 sample and a constant
       ADC reading (`sim/live-bus.js`), not a sensor model: the part panel's
@@ -96,7 +100,7 @@ rebuild the context from the diff.
       uses them; remove them only together with their registry tests or by
       replacing those tests with a synthetic firmware.
 
-### 4. Cleanup carried from earlier work
+### 5. Cleanup carried from earlier work
 
 - [ ] Rename the voice-only body id `none` to `voice`, keeping `none` as a
       read-only alias and normalising old files in `bodyOf`.

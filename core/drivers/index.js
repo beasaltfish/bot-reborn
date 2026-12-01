@@ -13,7 +13,8 @@
 
 import * as bme280 from './bme280.js';
 
-/** @typedef {{ decode(values: unknown[]): unknown }} Driver */
+/** @typedef {{ decode(values: unknown[]): unknown,
+ *   INPUT_READS?: readonly (readonly number[])[] }} Driver */
 
 /** @type {Record<string, Driver>} */
 export const DRIVERS = { bme280 };
@@ -31,7 +32,7 @@ export function driverNames() {
  * @returns {readonly (readonly number[])[] | null}
  */
 export function driverInputs(driver) {
-  return Object.hasOwn(DRIVERS, driver) && driver === 'bme280' ? bme280.INPUT_READS : null;
+  return Object.hasOwn(DRIVERS, driver) ? (DRIVERS[driver].INPUT_READS ?? null) : null;
 }
 
 /**

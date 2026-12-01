@@ -22,6 +22,7 @@
 // that is the only place a unit is allowed to exist.
 
 import { expectationOf, fitsSchema } from './schema.js';
+import { MAX_PULSE_US } from './protocol.js';
 import { driverInputs } from './drivers/index.js';
 
 /** @typedef {{ name: string, args?: object, run: OpStep[], returns?: true, timeoutMs: number }} Command */
@@ -644,8 +645,8 @@ export function expandCommand(command, given, resources) {
       // The wire's own bound, enforced after substitution and after the map:
       // a literal 30000 or a map whose `to` runs past one 50 Hz period is not a
       // pulse the bridge models, and the sender must not be the only one to know.
-      if (us < 0 || us > 20000) {
-        return { ops: [], drop: 'pwm us must be 0..20000' };
+      if (us < 0 || us > MAX_PULSE_US) {
+        return { ops: [], drop: `pwm us must be 0..${MAX_PULSE_US}` };
       }
       ops.push({
         op,

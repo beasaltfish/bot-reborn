@@ -23,6 +23,9 @@ const COMMAND_NAME = /^[a-z][a-z0-9_]*$/;
 /** The two directions a gpio pin may have. */
 const DIRECTIONS = new Set(['input', 'output']);
 
+/** Names an object/table cannot safely carry: the simulator refuses them too. */
+const RESERVED_RESOURCE_NAMES = new Set(['__proto__', 'constructor', 'prototype']);
+
 /** The gains an adc input may be configured to. */
 const ADC_ATTEN = new Set(['0db', '2.5db', '6db', '11db']);
 
@@ -60,6 +63,9 @@ export function resourcesProblem(resources) {
   for (const resource of resources) {
     if (!isObject(resource)) return 'resources must be a list of resources';
     if (!isText(resource.name)) return 'a resource has no name';
+    if (RESERVED_RESOURCE_NAMES.has(resource.name)) {
+      return `resource name "${resource.name}" is reserved`;
+    }
     if (names.has(resource.name)) return `two resources are called ${resource.name}`;
     names.add(resource.name);
     if (resource.kind === 'device') {

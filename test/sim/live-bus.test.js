@@ -9,7 +9,7 @@ import { decode } from '../../core/drivers/index.js';
 
 /** A powered BME280 wired to the pins the manifest resource names. */
 function sensorBench() {
-  let bench = addPart(emptyBench(), 'bme280-i2c', { x: 0, z: 30 }).bench;
+  let bench = { ...addPart(emptyBench(), 'bme280-i2c', { x: 0, z: 30 }).bench, usb: true };
   for (const [a, b] of [
     ['env:VIN', 'esp:3V3'],
     ['env:GND', 'esp:GND'],
@@ -70,6 +70,17 @@ test('a placed BME280 on a declared i2c resource returns an engineering reading'
   assert.ok(reading.humidityPct >= 0 && reading.humidityPct <= 100, `humidity ${reading.humidityPct}`);
 });
 
+test('a placed but unpowered BME280 has no device', async () => {
+  // The bus is wired, the board is on, but VIN and GND are not connected.
+  let bench = { ...addPart(emptyBench(), 'bme280-i2c', { x: 0, z: 30 }).bench, usb: true };
+  for (const [a, b] of [
+    ['env:SDI', 'esp:GPIO8'],
+    ['env:SCK', 'esp:GPIO9'],
+  ]) bench = addWire(bench, a, b, 'yellow');
+  const io = benchIo(bench, [ENV]);
+  await assert.rejects(io.run({ op: 'i2c.write', args: { target: 'env', write: [136] } }), /unavailable/);
+});
+
 test('the documented 0x76 resource finds the breakout the bench seats', async () => {
   const bench = sensorBench();
   const at76 = { ...ENV, address: 0x76 };
@@ -96,7 +107,7 @@ test('an undeclared target or an absent device still refuses', async () => {
 });
 
 test('a sensor wired to different pins is not the device the resource names', async () => {
-  let bench = addPart(emptyBench(), 'bme280-i2c', { x: 0, z: 30 }).bench;
+  let bench = { ...addPart(emptyBench(), 'bme280-i2c', { x: 0, z: 30 }).bench, usb: true };
   for (const [a, b] of [
     ['env:VIN', 'esp:3V3'],
     ['env:GND', 'esp:GND'],

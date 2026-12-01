@@ -257,6 +257,13 @@ test('an i2c driver this brain cannot decode is refused at load', () => {
   assert.match(manifestProblem(m) ?? '', /i2c "env" driver "sht31" is not one this brain knows/);
 });
 
+test('a reserved resource name is refused by the loader', () => {
+  for (const name of ['__proto__', 'constructor', 'prototype']) {
+    const m = { ...env(), resources: [{ ...env().resources[0], name }, env().resources[1]] };
+    assert.match(manifestProblem(m) ?? '', new RegExp(`resource name "${name}" is reserved`), name);
+  }
+});
+
 test('two resources with one name are refused, whatever their kinds', () => {
   const m = { ...env(), resources: [env().resources[0], { ...env().resources[1], name: 'env' }] };
   assert.match(manifestProblem(m) ?? '', /two resources are called env/);

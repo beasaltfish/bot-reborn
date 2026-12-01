@@ -10,6 +10,7 @@
 
 import { createBus } from './bus.js';
 import { nets } from './netlist.js';
+import { powerOn } from './power.js';
 import { bme280Wiring } from './devices/bme280-wiring.js';
 import { createBme280Fixture } from './devices/bme280-fixture.js';
 
@@ -34,6 +35,18 @@ export function liveBenchDevices({ bench, resources }) {
   const list = listOf(resources);
   const network = nets(bench);
   const sensors = bench.placed.filter((part) => part.part === 'bme280-i2c' && !part.burnt);
+  const controller = bench.placed.find((part) => part.part === 'esp32' && !part.burnt);
+  // The same power facts the BME280 evaluator uses: the board is up and the
+  // sensor's VIN/GND reach its 3V3/GND. A placed sensor with either missing is
+  // not a device on the bus, even though it is on the table.
+  const controllerPowered = Boolean(controller) && powerOn(bench).esp === 'ok';
+  const controllerId = controller?.id;
+  /** @param {import('./bench.js').Placed} part */
+  const powered = (part) => {
+    if (!controllerId || !controllerPowered) return false;
+    return network.same(`${part.id}:VIN`, `${controllerId}:3V3`)
+      && network.same(`${part.id}:GND`, `${controllerId}:GND`);
+  };
   const devices = [];
   /** @type {Record<string, number>} */
   const adc = {};
@@ -50,10 +63,12 @@ export function liveBenchDevices({ bench, resources }) {
     const sensor = sensors.find((part) => {
       const wiring = bme280Wiring(bench, part.id);
       if (!wiring.supported) return false;
+      if (!powered(part)) return false;
       // The address alone is not the device: the declared pins must be the
       // pins the sensor is actually wired to. A resource that names another
-      // bus is a different device, even at the same address.
-      if (!Number.isInteger(resource.sda) || !Number.isInteger(resource.scl)) return true;
+      // bus is a different device, even at the same address. A resource with
+      // no pins names no bus, so it matches nothing.
+      if (!Number.isInteger(resource.sda) || !Number.isInteger(resource.scl)) return false;
       return network.same(`${part.id}:SDI`, `esp:GPIO${resource.sda}`)
         && network.same(`${part.id}:SCK`, `esp:GPIO${resource.scl}`);
     });
