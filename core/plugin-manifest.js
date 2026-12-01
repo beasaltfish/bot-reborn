@@ -188,9 +188,11 @@ export function commandsProblem(commands, resources) {
 }
 
 /**
- * Every `esp:GPIO<n>` a link names has to be a gpio the manifest declared. The
- * other end of a link is a part pin, and resolving it is the simulator's work;
- * a `esp:GND` or `esp:3V3` names no permission and is left alone.
+ * Every `esp:GPIO<n>` a link names has to be a pin the manifest declared: a
+ * gpio resource's `gpio`, an adc resource's `gpio`, an i2c resource's `sda` or
+ * `scl`, or one of a device resource's pins. The other end of a link is a part
+ * pin, and resolving it is the simulator's work; a `esp:GND` or `esp:3V3` names
+ * no permission and is left alone.
  *
  * It lives here, not in `core/module-manifest.js`, because a plugin a person
  * saved and a module the repository ships are held to the same rule.
@@ -208,6 +210,12 @@ export function wiringProblem(wiring, resources) {
   for (const resource of Array.isArray(resources) ? resources : []) {
     if (!isObject(resource)) continue;
     if (resource.kind === 'gpio' && Number.isInteger(resource.gpio)) declared.add(resource.gpio);
+    if (resource.kind === 'adc' && Number.isInteger(resource.gpio)) declared.add(resource.gpio);
+    if (resource.kind === 'i2c') {
+      for (const key of /** @type {const} */ (['sda', 'scl'])) {
+        if (Number.isInteger(resource[key])) declared.add(resource[key]);
+      }
+    }
     if (resource.kind === 'device') {
       for (const key of /** @type {const} */ (['sda', 'scl', 'trig', 'echo', 'ain1', 'ain2', 'pwma', 'din', 'sig'])) {
         if (Number.isInteger(resource[key])) declared.add(resource[key]);
@@ -231,7 +239,7 @@ export function wiringProblem(wiring, resources) {
         continue;
       }
       if (!declared.has(Number(pin[1]))) {
-        return `wiring.links[${i}].${end} is ${point}, which is not declared by a gpio resource`;
+        return `wiring.links[${i}].${end} is ${point}, which is not declared by a resource`;
       }
     }
   }

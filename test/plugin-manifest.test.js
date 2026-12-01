@@ -227,3 +227,38 @@ test('a resource kind this stage does not know is refused by name', () => {
   const m = { ...env(), resources: [{ name: 'bus', kind: 'spi', sda: 8, scl: 9 }] };
   assert.match(manifestProblem(m) ?? '', /resource "bus" is not a gpio pin/);
 });
+
+test('wiring may name an i2c resource’s sda and scl', () => {
+  const m = {
+    ...env(),
+    wiring: { links: [
+      { a: 'esp:GPIO8', b: 'env:SDA' },
+      { a: 'esp:GPIO9', b: 'env:SCL' },
+    ] },
+  };
+  assert.equal(manifestProblem(m), null);
+});
+
+test('a wiring pin no resource declares is refused', () => {
+  const m = { ...env(), wiring: { links: [{ a: 'esp:GPIO7', b: 'env:SDA' }] } };
+  assert.match(manifestProblem(m) ?? '', /GPIO7.*not declared/);
+});
+
+test('wiring may name an adc resource’s gpio', () => {
+  const m = { ...env(), wiring: { links: [{ a: 'esp:GPIO3', b: 'light:AO' }] } };
+  assert.equal(manifestProblem(m), null);
+});
+
+test('a device resource’s pins still count as declared for wiring', () => {
+  const m = {
+    id: 'sonar', label: { en: 'Sonar', zh: '声呐' },
+    parts: ['esp32', 'hc-sr04'],
+    resources: [{ name: 'sonar', kind: 'device', driver: 'hc-sr04', trig: 5, echo: 6 }],
+    commands: [{ name: 'measure', timeoutMs: 500, run: [{ op: 'device.measure', args: { device: 'sonar' } }] }],
+    wiring: { links: [
+      { a: 'esp:GPIO5', b: 'sonar:TRIG' },
+      { a: 'esp:GPIO6', b: 'sonar:ECHO' },
+    ] },
+  };
+  assert.equal(manifestProblem(m), null);
+});
