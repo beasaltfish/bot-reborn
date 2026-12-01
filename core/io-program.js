@@ -15,10 +15,11 @@
 // resource's `name`; the name must be declared. A gpio pin is addressed by its
 // number; an i2c device and an adc input are addressed by the resource itself,
 // because the bus pins and the i2c address live on the resource and never on an
-// op. Writes go to outputs and carry the resource's `safe`; reads come from
-// inputs and carry no `safe`. Every op carries the command's `timeoutMs`, so a
-// read the body never answers is bounded too. A `pwm` may carry one linear
-// `map`, and that is the only place a unit is allowed to exist.
+// op. Pin writes go to outputs and carry the resource's `safe`; reads come from
+// inputs and carry no `safe`, and an i2c write is not a level to hold, so it
+// carries none either. Every op carries the command's `timeoutMs`, so a read the
+// body never answers is bounded too. A `pwm` may carry one linear `map`, and
+// that is the only place a unit is allowed to exist.
 
 import { expectationOf, fitsSchema } from './schema.js';
 
@@ -63,8 +64,8 @@ export const IO_OPS = /** @type {const} */ ([
   'device.sample', 'device.measure', 'device.write',
 ]);
 
-/** Ops that put a value on hardware, and so must be revocable with a `safe`. */
-const WRITES = new Set(['pin.write', 'pwm', 'i2c.write']);
+/** Ops that drive a pin, and so must be revocable with a `safe`. */
+const WRITES = new Set(['pin.write', 'pwm']);
 
 /** Ops that read a value back. Only the last step of a `returns` command may. */
 const READS = new Set(['pin.read', 'i2c.read', 'adc.read', 'device.sample']);
@@ -124,13 +125,25 @@ function isRuntimeArg(value) {
 }
 
 /**
- * The byte count an `i2c.read` asks for: 1..64, because a read that returns no
- * bytes has no value and one past 64 is the bridge's own buffer bound.
+ * The static shape of an `i2c.read` byte count: a literal 1..64, or a whole
+ * `$argument` deferred to the post-substitution check. Deferring is the only
+ * leniency here; it never lets a `$` string reach the wire.
  * @param {unknown} value
  * @returns {string | null}
  */
 function readCountProblem(value) {
-  if (isRuntimeArg(value)) return null;
+  return isRuntimeArg(value) ? null : readCountValueProblem(value);
+}
+
+/**
+ * The byte count an `i2c.read` actually sends: 1..64, because a read that
+ * returns no bytes has no value and one past 64 is the bridge's own buffer
+ * bound. A `$` that survived substitution is data, not an argument to resolve
+ * again, so it fails the integer test like any other string.
+ * @param {unknown} value
+ * @returns {string | null}
+ */
+function readCountValueProblem(value) {
   if (!Number.isInteger(value) || /** @type {number} */ (value) < 1 || /** @type {number} */ (value) > 64) {
     return 'i2c.read needs a read of 1..64 bytes';
   }
@@ -138,13 +151,22 @@ function readCountProblem(value) {
 }
 
 /**
- * The bytes an `i2c.write` sends: 1..64 whole numbers 0..255. A `$argument` is
- * the whole list at call time, so only its post-substitution shape is known.
+ * The static shape of an `i2c.write` byte list: a literal list, or a whole
+ * `$argument` deferred to the post-substitution check.
  * @param {unknown} value
  * @returns {string | null}
  */
 function writeBytesProblem(value) {
-  if (isRuntimeArg(value)) return null;
+  return isRuntimeArg(value) ? null : writeBytesValueProblem(value);
+}
+
+/**
+ * The bytes an `i2c.write` actually sends: 1..64 whole numbers 0..255. A `$`
+ * that survived substitution is data, not a list to resolve again.
+ * @param {unknown} value
+ * @returns {string | null}
+ */
+function writeBytesValueProblem(value) {
   if (!Array.isArray(value) || value.length < 1 || value.length > 64) {
     return 'i2c.write needs a write of 1..64 bytes';
   }
@@ -236,6 +258,12 @@ function checkStep(step, resources) {
     if (op === 'adc.read') {
       if (target.kind !== 'adc') {
         return { problem: `resource "${target.name}" is not an adc input` };
+      }
+      // A stray read/write key is data for another op, not a value to resolve
+      // after substitution; name it here so an unresolved `$` cannot turn into
+      // a missing-argument refusal that hides the real fault.
+      if (args.read !== undefined || args.write !== undefined) {
+        return { problem: 'adc.read takes no read or write' };
       }
       return { resource: target };
     }
@@ -357,18 +385,21 @@ function substitute(value, given) {
 }
 
 /**
- * Substitute the step's data slots, leaving `pin` and `target` alone: both are
- * static references checked against the resource table, not values the caller
- * supplies. A `$arg` that names either is therefore refused by validation, not
- * resolved into a different target at expansion time.
+ * Substitute the step's data slots, leaving `pin` alone: the pin is a static
+ * reference checked against the resource table, not a value the caller supplies.
+ * An i2c/adc op also leaves its static `target` alone. A `$arg` that names
+ * either is therefore refused by validation, not resolved into a different
+ * target at expansion time. A gpio/device step keeps a stray `target` as data,
+ * exactly as it did before i2c/adc ops existed.
  * @param {Record<string, unknown>} args
  * @param {Record<string, unknown>} given
+ * @param {boolean} [skipTarget]
  * @returns {{ value: Record<string, unknown>, missing?: string }}
  */
-function dataArgs(args, given) {
+function dataArgs(args, given, skipTarget = false) {
   const pairs = [];
   for (const [key, item] of Object.entries(args)) {
-    if (key === 'pin' || key === 'target') continue;
+    if (key === 'pin' || (skipTarget && key === 'target')) continue;
     const done = substitute(item, given);
     if (done.missing) return { value: {}, missing: done.missing };
     pairs.push([key, done.value]);
@@ -444,11 +475,14 @@ function applyMap(value, map) {
  * "pin not declared" (or, worse, be papered over).
  *
  * Whole ops only: on any refusal `ops` is empty and `drop` is the phrase. A
- * write op gets the resource's `safe` and the command's `timeoutMs`; a read op
- * gets the same `timeoutMs` but no `safe`, because there is nothing to restore.
- * The values a `$argument` stood for are judged against the command's own
- * schema here, after substitution: a literal was judged by `commandProblem`,
- * and a bound that only applies to one of the two is a bound nobody can trust.
+ * pin-write op gets the resource's `safe` and the command's `timeoutMs`; every
+ * read op gets the same `timeoutMs` but no `safe`, because there is nothing to
+ * restore. An i2c write is not a level the bridge can hold, so it carries no
+ * `safe` either. The values a `$argument` stood for are judged against the
+ * command's own schema here, after substitution: a literal was judged by
+ * `commandProblem`, and a bound that only applies to one of the two is a bound
+ * nobody can trust. An i2c read count or byte list is checked again strictly,
+ * so a `$` that substitution produced as data cannot reach the wire.
  * `pwm`'s `map` becomes `us` and its `value`/`map` arguments are consumed; with
  * no map the value already is `us`. A non-finite input or output is a refusal,
  * never `NaN` on the wire.
@@ -493,14 +527,18 @@ export function expandCommand(command, given, resources) {
     // restore — and neither does an i2c write, because a bus write is not a
     // level the bridge can hold or revoke.
     if (op === 'i2c.read' || op === 'i2c.write' || op === 'adc.read') {
-      const { value: data, missing } = dataArgs(step.args ?? {}, values);
-      if (missing) return { ops: [], drop: `argument "${missing}" is missing` };
-
       if (op === 'adc.read') {
+        // The op carries only its resource. A stray key is not data to resolve:
+        // `read`/`write` are refused by `checkStep`, and any other `$` here must
+        // not turn an otherwise valid read into a missing-argument refusal.
         ops.push({ op, args: { target: resource.name }, timeoutMs: command.timeoutMs });
         continue;
       }
-      const problem = op === 'i2c.read' ? readCountProblem(data.read) : writeBytesProblem(data.write);
+      const { value: data, missing } = dataArgs(step.args ?? {}, values, true);
+      if (missing) return { ops: [], drop: `argument "${missing}" is missing` };
+
+      const problem = op === 'i2c.read'
+        ? readCountValueProblem(data.read) : writeBytesValueProblem(data.write);
       if (problem) return { ops: [], drop: problem };
       const payload = op === 'i2c.read' ? { read: data.read } : { write: data.write };
       ops.push({ op, args: { target: resource.name, ...payload }, timeoutMs: command.timeoutMs });

@@ -225,7 +225,7 @@ test('two resources with one name are refused, whatever their kinds', () => {
 
 test('a resource kind this stage does not know is refused by name', () => {
   const m = { ...env(), resources: [{ name: 'bus', kind: 'spi', sda: 8, scl: 9 }] };
-  assert.match(manifestProblem(m) ?? '', /resource "bus" is not a gpio pin/);
+  assert.match(manifestProblem(m) ?? '', /resource "bus" is not a gpio pin, an i2c device or an adc input/);
 });
 
 test('wiring may name an i2c resource’s sda and scl', () => {

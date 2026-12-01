@@ -205,9 +205,57 @@ test('a substituted i2c read count is checked again after substitution', () => {
     run: [{ op: 'i2c.read', args: { target: 'env', read: '$count' } }],
   };
   assert.equal(commandProblem(command, buses), null);
-  const { ops, drop } = expandCommand(command, { count: 65 }, buses);
-  assert.deepEqual(ops, []);
-  assert.match(drop ?? '', /i2c\.read needs a read of 1\.\.64 bytes/);
+  assert.deepEqual(expandCommand(command, { count: 6 }, buses).ops,
+    [{ op: 'i2c.read', args: { target: 'env', read: 6 }, timeoutMs: 500 }]);
+
+  for (const count of [0, 65, 6.5, '$evil']) {
+    const { ops, drop } = expandCommand(command, { count }, buses);
+    assert.deepEqual(ops, [], String(count));
+    assert.match(drop ?? '', /i2c\.read needs a read of 1\.\.64 bytes/, String(count));
+  }
+});
+
+test('a substituted i2c byte list is checked again after substitution', () => {
+  /** @type {import('../core/io-program.js').Command} */
+  const command = {
+    name: 'env_write', timeoutMs: 500,
+    run: [{ op: 'i2c.write', args: { target: 'env', write: '$bytes' } }],
+  };
+  assert.equal(commandProblem(command, buses), null);
+  assert.deepEqual(expandCommand(command, { bytes: [36, 231] }, buses).ops,
+    [{ op: 'i2c.write', args: { target: 'env', write: [36, 231] }, timeoutMs: 500 }]);
+
+  for (const bytes of [[], new Array(65).fill(1), [256], [1.5], '$evil']) {
+    const { ops, drop } = expandCommand(command, { bytes }, buses);
+    assert.deepEqual(ops, [], JSON.stringify(bytes));
+    assert.match(drop ?? '',
+      /i2c\.write needs a write of 1\.\.64 bytes|i2c\.write bytes must be whole numbers 0\.\.255/,
+      JSON.stringify(bytes));
+  }
+});
+
+test('adc.read refuses stray read and write keys', () => {
+  for (const key of ['read', 'write']) {
+    /** @type {import('../core/io-program.js').Command} */
+    const command = {
+      name: 'light_read', timeoutMs: 200, returns: true,
+      run: [{ op: 'adc.read', args: { target: 'light', [key]: '$evil' } }],
+    };
+    assert.match(commandProblem(command, buses) ?? '', /adc\.read takes no read or write/, key);
+    const { ops, drop } = expandCommand(command, {}, buses);
+    assert.deepEqual(ops, [], key);
+    assert.match(drop ?? '', /adc\.read takes no read or write/, key);
+  }
+});
+
+test('a target on a gpio op is still carried, not silently dropped', () => {
+  /** @type {import('../core/io-program.js').Command} */
+  const command = {
+    name: 'led_on', timeoutMs: 500,
+    run: [{ op: 'pin.write', args: { pin: 'sig', level: 1, target: 'led' } }],
+  };
+  assert.deepEqual(expandCommand(command, {}, resources).ops,
+    [{ op: 'pin.write', args: { pin: 5, level: 1, target: 'led' }, safe: 0, timeoutMs: 500 }]);
 });
 
 test('a target is a static reference, not a data slot', () => {
