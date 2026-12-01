@@ -17,6 +17,12 @@ rebuild the context from the diff.
   `wiring` by `projectFromBody`; moving a pin is one resource and one link.
 - Device drivers in the simulator: `bme280`, `hc-sr04`, `tb6612fng`, `ws2812`,
   and the two composed drivers `sonar-servo` and `bme280-display`.
+- A `device.write` payload is checked per driver before it is stored:
+  `core/device-writes.js` holds the contract for `ws2812` (1..60 `[r, g, b]`
+  triples, 0..255) and `tb6612fng` (`direction`, `speed` 0..1, optional
+  `load`); the loader refuses a write through a driver with no contract, and
+  the bench refuses the same payload before it stores anything; nothing is
+  clamped.
 - No project uses `simulation: 'sketch-*'`; the firmware drawer lists only
   `body` and `my firmware`; a circuit or a bench body has no firmware drawer.
 - The C half of protocol 3 is host-tested, and its host slice is done:
@@ -95,8 +101,8 @@ Until that app exists the shipped firmware still says protocol 2 and has no
 ### 3. Stage 4: device drivers (custom frames done, 4a)
 
 The custom display source is done and is the 4a slice. What remains in stage 4
-is the WS2812 channel and the `device.*` drivers, still simulator-only in stage
-3a/3b:
+(the payload contract is the 4b half; the drivers are not written) is the
+WS2812 channel and the `device.*` drivers:
 
 - [x] Custom display source: `display.anims` names the body's own `frames/`
       directory, read in the pet format (stage 4a).
@@ -118,9 +124,14 @@ is the WS2812 channel and the `device.*` drivers, still simulator-only in stage
       environment sliders do not reach an `i2c.read` session yet. A bridge that
       wants live readings must enable a BME280 measurement; the fixture always
       has a fresh one.
-- [ ] `device.write` payloads are not schema-checked per driver; a malformed
-      motor/strip payload reaches the model and is defaulted there. Add a
-      driver payload contract if these become character-facing.
+- [x] `device.write` payloads are schema-checked per driver
+      (`core/device-writes.js`): a malformed motor/strip payload is
+      refused at load and by the bench before it reaches a model, and a driver
+      with no contract refuses the write. A malformed payload is named, never
+      clamped. A third writer costs more than one table entry: its name in
+      `DEVICE_DRIVERS`, a `WRITERS` entry (`slot`/`pin`/`field`/`state`) in
+      `sim/devices/device-writes.js`, and the exact-key assertion in
+      `test/device-writes.test.js`.
 - [ ] The BME280 body has a `sample` command but no `actions`; it is a bench
       body (`adoptable: false`) and the part panel reads the device model. If a
       character should ask for a reading, the body needs a character-facing
