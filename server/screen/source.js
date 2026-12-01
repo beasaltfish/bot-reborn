@@ -31,17 +31,19 @@ import { loadPetFrames } from '../pet/frames.js';
  * The cache is by directory because that is the unit the loader reads: two
  * characters following the same plugin share one copy of its frames, and a
  * directory that failed is remembered as a failure so a reconnect does not
- * print the same line again. Pass the same map across calls to get that; the
- * default is a fresh one, which is right for a single question.
+ * print the same line again. A custom name with no directory is remembered the
+ * same way, under the body's own key. Pass the same map across calls to get
+ * that; the default is a fresh one, which is right for a single question.
  * @param {import('../../core/bodies.js').Body | undefined} body
  * @param {{
  *   cache?: Map<string, FrameSource | null>,
  *   builtin?: { pet?: import('../pet/frames.js').PetFrames, tarot?: import('../tarot/frames.js').TarotFrames },
  *   log?: (line: string) => void,
+ *   load?: (dir: string, log?: (line: string) => void) => import('../pet/frames.js').PetFrames,
  * }} [options]
  * @returns {FrameSource | null}
  */
-export function framesForBody(body, { cache = new Map(), builtin = {}, log = console.log } = {}) {
+export function framesForBody(body, { cache = new Map(), builtin = {}, log = console.log, load = loadPetFrames } = {}) {
   const anims = body?.display?.anims;
   if (typeof anims !== 'string' || anims === '') return null;
 
@@ -54,7 +56,20 @@ export function framesForBody(body, { cache = new Map(), builtin = {}, log = con
   }
 
   const dir = body?.framesDir;
-  if (typeof dir !== 'string' || dir === '') return null;
+  // A name the loader found no directory for is still worth one line: without
+  // it the screen is blank for no stated reason, and the author is left
+  // guessing whether the manifest or the folder is wrong. The key is the
+  // body's own name, kept apart from a directory path so the two cache entries
+  // cannot answer for each other.
+  const what = typeof body?.id === 'string' && body.id !== '' ? body.id : anims;
+  const missingKey = `no-frames:${what}`;
+  if (typeof dir !== 'string' || dir === '') {
+    if (!cache.has(missingKey)) {
+      log(`screen: no frames directory for ${what} — the screen will stay blank`);
+      cache.set(missingKey, null);
+    }
+    return null;
+  }
   // A cached miss is still an answer: the directory was read once and there was
   // nothing to draw, so asking again must not re-read it nor log twice.
   if (cache.has(dir)) return cache.get(dir) ?? null;
@@ -70,7 +85,7 @@ export function framesForBody(body, { cache = new Map(), builtin = {}, log = con
     log(line);
   };
   try {
-    const frames = loadPetFrames(dir, once);
+    const frames = load(dir, once);
     if (frames.size > 0) source = { kind: 'custom', frames };
     else if (!said) log(`screen: ${dir} has no animations — the screen will stay blank`);
   } catch {

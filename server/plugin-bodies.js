@@ -13,7 +13,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSy
 import { dirname, join } from 'node:path';
 import { registerPlugins } from '../core/bodies.js';
 import { TEMPLATES, bodyProblem } from '../core/bodies.js';
-import { ID, bodyFrom, manifestProblem, normalizeManifest } from '../core/plugin-manifest.js';
+import { bodyFrom, manifestProblem, normalizeManifest } from '../core/plugin-manifest.js';
 
 // The manifest rules live in `core/plugin-manifest.js` because a module is a
 // plugin too. Re-exported here so the loader stays the one import a caller
@@ -73,24 +73,32 @@ function readPlugin(raw) {
  * The `frames/` directory a plugin body draws its own animations from, or
  * undefined when it draws a built-in (or nothing).
  *
- * The directory is `bodies/<id>/frames`, beside the `body.json` that named it.
- * The path is built here from the loader's own root and the body's validated
- * id, never from a path in the manifest: a `..` in a file cannot climb out of
- * the plugin's directory, and a plugin cannot point the brain at somebody
- * else's files. A missing directory is the ordinary case — most bodies draw a
- * built-in — so it is silence, not a problem line.
+ * The directory is `frames/` inside the plugin's own directory — beside the
+ * `body.json` that was just read. The path is built from the loader's root and
+ * the directory entry `readdirSync` returned, never from a path in the
+ * manifest: a name in a file cannot climb out of the plugin's directory, and a
+ * plugin cannot point the brain at somebody else's files. The declared id is
+ * deliberately not used: a folder named differently from its id keeps the
+ * frames that sit in it, where they are.
+ *
+ * A missing directory is the ordinary case — most bodies draw a built-in — so
+ * it is silence, not a problem line.
  * @param {string} root the plugins directory
+ * @param {string} directory the one directory entry this body was read from
  * @param {import('../core/bodies.js').Body} body
  * @returns {string | undefined}
  */
-function displayFramesDir(root, body) {
+function displayFramesDir(root, directory, body) {
   const anims = body.display?.anims;
   // `pet` and `tarot` are the built-in renderers: their frames live in the
   // repository, not beside the plugin, so there is nothing to record.
   if (typeof anims !== 'string' || anims === '' || anims === 'pet' || anims === 'tarot') return undefined;
-  const id = body.id;
-  if (typeof id !== 'string' || !ID.test(id)) return undefined;
-  const framesDir = join(root, id, 'frames');
+  // `readdirSync` hands back one path segment per entry; the check is here so a
+  // caller that reaches this helper some other way cannot join a path.
+  if (typeof directory !== 'string' || directory === '' || directory.includes('/') || directory.includes('\\')) {
+    return undefined;
+  }
+  const framesDir = join(root, directory, 'frames');
   try {
     return statSync(framesDir).isDirectory() ? framesDir : undefined;
   } catch {
@@ -185,8 +193,9 @@ export function loadPlugins(dir) {
       continue;
     }
     // The screen's source is recorded at load time, so the brain never has to
-    // guess a path from a manifest's `display.anims` name.
-    const framesDir = displayFramesDir(dir, read.body);
+    // guess a path from a manifest's `display.anims` name. The directory read
+    // is the anchor, not the declared id: they can differ.
+    const framesDir = displayFramesDir(dir, directory, read.body);
     if (framesDir) read.body.framesDir = framesDir;
     bodies[read.body.id] = read.body;
     MANIFESTS.set(read.body.id, read.manifest);

@@ -51,14 +51,15 @@ function writeFrames(dir, frames = 2) {
 
 /**
  * One plugin directory with one body, optionally with a `frames/` beside it.
- * @param {{ id: string, anims?: string, frames?: 'ok' | 'empty' | 'none' }} spec
+ * `dir` names the folder on disk when it has to differ from the body's id.
+ * @param {{ id: string, dir?: string, anims?: string, frames?: 'ok' | 'empty' | 'none' | 'file' }} spec
  * @param {import('node:test').TestContext} t
  * @returns {string} the plugins root
  */
 function tempPlugin(spec, t) {
   const root = mkdtempSync(join(tmpdir(), 'frames-source-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  const dir = join(root, spec.id);
+  const dir = join(root, spec.dir ?? spec.id);
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, 'body.json'), JSON.stringify(screenManifest(spec.id, spec.anims)));
   if (spec.frames === 'ok') writeFrames(join(dir, 'frames'));
@@ -66,6 +67,9 @@ function tempPlugin(spec, t) {
     mkdirSync(join(dir, 'frames'));
     writeFileSync(join(dir, 'frames', 'manifest.json'), JSON.stringify({ sizes: ['320x240'], anims: {} }));
   }
+  // A `frames` that is a file is not a directory to read: the loader leaves the
+  // field alone rather than handing the resolver something it cannot open.
+  if (spec.frames === 'file') writeFileSync(join(dir, 'frames'), 'not a directory');
   return root;
 }
 
@@ -74,6 +78,30 @@ test('a plugin showing its own anims records the frames directory beside it', (t
   const { bodies, problems } = loadPlugins(root);
   assert.deepEqual(problems, []);
   assert.equal(bodies['my-dog'].framesDir, join(root, 'my-dog', 'frames'));
+});
+
+test('the frames directory is the one that was read, not the declared id', (t) => {
+  // The folder and the manifest disagree, which the loader allows: the frames
+  // live beside the body.json that was read, so that is the directory used —
+  // not `bodies/my-dog/`, which here belongs to a different body entirely.
+  const root = tempPlugin({ id: 'my-dog', dir: 'my-dog-main', frames: 'ok' }, t);
+  const sibling = writeFrames(join(root, 'my-dog', 'frames'));
+  writeFileSync(join(sibling, '320x240', 'idle', '000.jpg'), 'sibling-0');
+  const { bodies, problems } = loadPlugins(root);
+  assert.deepEqual(problems, []);
+  assert.equal(bodies['my-dog'].framesDir, join(root, 'my-dog-main', 'frames'));
+  const frames = framesForBody(bodies['my-dog'], { log: () => {} });
+  assert.deepEqual(
+    /** @type {import('../../server/pet/frames.js').PetFrames} */ (frames?.frames).get('idle')?.bySize.get('320x240')?.map(String),
+    ['frame-0', 'frame-1'],
+  );
+});
+
+test('a `frames` path that is a file is not recorded', (t) => {
+  const root = tempPlugin({ id: 'file-frames', frames: 'file' }, t);
+  const { bodies, problems } = loadPlugins(root);
+  assert.deepEqual(problems, []);
+  assert.equal(bodies['file-frames'].framesDir, undefined);
 });
 
 test('pet and tarot name built-in frames, so no directory is recorded', (t) => {
@@ -146,11 +174,37 @@ test('framesForBody caches by directory: a second ask reads nothing', (t) => {
 });
 
 test('framesForBody answers null when the body names no source', () => {
-  assert.equal(framesForBody(TEMPLATES.none), null);
-  assert.equal(framesForBody({ ...TEMPLATES.pet, display: undefined }), null);
-  assert.equal(framesForBody({ ...TEMPLATES.pet, display: { caption: { lines: 1, maxChars: 20 } } }), null);
-  // A custom name with no directory to read is the same silence.
-  assert.equal(framesForBody({ ...TEMPLATES.pet, display: { anims: 'my-dog' } }), null);
+  const quiet = { log: () => {} };
+  assert.equal(framesForBody(TEMPLATES.none, quiet), null);
+  assert.equal(framesForBody({ ...TEMPLATES.pet, display: undefined }, quiet), null);
+  assert.equal(framesForBody({ ...TEMPLATES.pet, display: { caption: { lines: 1, maxChars: 20 } } }, quiet), null);
+});
+
+test('a custom name with no frames directory says so once and answers null', () => {
+  // A folder that is missing (or was never there) is the author's mistake, not
+  // an ordinary voice-only body: one line names the body whose screen is blank.
+  const body = { ...TEMPLATES.pet, id: 'my-dog', display: { anims: 'my-dog' } };
+  /** @type {string[]} */ const logged = [];
+  const cache = new Map();
+  const log = (/** @type {string} */ line) => logged.push(line);
+  assert.equal(framesForBody(body, { cache, log }), null);
+  assert.equal(logged.length, 1);
+  assert.match(logged[0], /no frames directory for my-dog/);
+  assert.equal(framesForBody(body, { cache, log }), null);
+  assert.equal(logged.length, 1, 'the second ask is answered from the cache');
+});
+
+test('a loader that throws costs the screen, not the robot', () => {
+  const body = { ...TEMPLATES.pet, id: 'my-dog', display: { anims: 'my-dog' }, framesDir: '/tmp/my-dog/frames' };
+  /** @type {string[]} */ const logged = [];
+  const cache = new Map();
+  const load = () => { throw new Error('unreadable disk'); };
+  assert.equal(framesForBody(body, { cache, log: (line) => logged.push(line), load }), null);
+  assert.equal(logged.length, 1);
+  assert.match(logged[0], /cannot read .*my-dog/);
+  // The failure is cached like any other miss: no second read, no second line.
+  assert.equal(framesForBody(body, { cache, log: (line) => logged.push(line), load }), null);
+  assert.equal(logged.length, 1);
 });
 
 test('an empty manifest is null and one line, and the cache keeps it quiet', (t) => {
@@ -172,5 +226,6 @@ test('a missing frames directory is null with one line, not a throw', (t) => {
   /** @type {string[]} */ const logged = [];
   assert.equal(framesForBody(body, { log: (line) => logged.push(line) }), null);
   assert.equal(logged.length, 1);
-  assert.match(logged[0], /frames/);
+  // The loader's own line says which directory had nothing to read.
+  assert.match(logged[0], /no frames in/);
 });

@@ -79,7 +79,8 @@ import { DEFAULT_PERSONA } from './persona.js';
  * shows about it. Both are optional — a template has no manifest to carry them.
  * `framesDir` is the absolute `frames/` directory a plugin body draws when
  * `display.anims` names its own source instead of `pet`/`tarot`; the loader
- * sets it from a directory it found on disk, so it is never a manifest's path.
+ * sets it when it finds that directory beside the `body.json` it read, so it
+ * is never a manifest's path.
  * @typedef {{
  *   id: string,
  *   template?: string,
