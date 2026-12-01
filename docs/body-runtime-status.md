@@ -19,9 +19,14 @@ rebuild the context from the diff.
   and the two composed drivers `sonar-servo` and `bme280-display`.
 - No project uses `simulation: 'sketch-*'`; the firmware drawer lists only
   `body` and `my firmware`; a circuit or a bench body has no firmware drawer.
-- The C half of protocol 3 for pins is host-tested: `proto.c` parses `cmd` and
-  writes `result`; `bridge_io.c` holds the pin allowlist and restores `safe`;
-  `firmware:test` covers parse, write/read and the full loop.
+- The C half of protocol 3 is host-tested, and its host slice is done:
+  `proto.c` keeps `configure` whole, parses the six `cmd` op names with their
+  shapes, and writes `configured`, `result` and byte-valued `result`;
+  `bridge_config.c` turns the configure JSON into a bounded pin/i2c/adc table
+  (23-byte names, reserved and duplicate pins refused); `bridge_io.c` holds the
+  pin allowlist and restores `safe`; `firmware:test` covers the parse, the
+  table, write/read and the full loop. The ESP-IDF app that would use these on
+  a board is not written yet.
 - Stage 3a's brain and simulator work is done. A manifest may declare `i2c` and
   `adc` resources (Task 1); `core/drivers/` is a closed decoder registry whose
   first driver is `bme280`, two reads or three with the humidity calibration
@@ -30,33 +35,47 @@ rebuild the context from the diff.
   bus and ADC inputs with a shared decoder (Task 4); `core/protocol.js` accepts
   all six `cmd` shapes the bridge will execute, and `test/protocol-bridge.test.js`
   covers `configure`/`configured` (Task 5).
-- `configure`/`configured` are **not** in `firmware/test/brain-messages.json`:
-  the ESP32 parser is unchanged in 3a, so adding them would fail
-  `firmware:test`. They belong there once 3b parses them.
+- `firmware/test/brain-messages.json` carries `configure` (a full table, an
+  empty one, and a malformed document) and one valid `cmd` per op
+  (`pin.write`, `pin.read`, `pwm`, `i2c.read`, `i2c.write`, `adc.read`) plus
+  the structural negatives; `core/protocol.js` and `proto_parse` agree on all
+  of them. `configured` is brain-ward, so it is pinned as a body frame in
+  `test/firmware-vectors.test.js` and by exact output in `test_proto.c`
+  instead. The table's own rules (duplicates, reserved pins, name length) are
+  host-tested in `test_bridge_config.c`, not in the shared message file.
 
 ## Remaining
 
 ### 1. Stage 3b: ESP-IDF bridge app (blocked: no `idf.py`, no board)
 
-- [ ] A bridge build that sends `proto_hello_version(..., 3)` and uses
-      `bridge_io` for `pin.write`/`pin.read`.
-- [ ] Parse `configure` and answer `configured`, keeping the resource table;
-      the brain sends no `cmd` until the ack. Add the two messages to
-      `firmware/test/brain-messages.json` when `proto.c` parses them.
-- [ ] Execute `i2c.read`/`i2c.write` against the resource's bus pins and
-      address, and `adc.read` against its gpio and `atten`. The address and the
-      pins come from `configure`, never from the op.
+The **host slice is done** (the protocol messages and the resource table, all
+host-tested). What remains is the app that calls those functions on a board.
+
+- [x] Parse `configure` and the six `cmd` op names in C, keep the resource
+      table (`bridge_config`), and write `configured`/`result`.
+- [ ] Handle `MSG_CONFIGURE` and `MSG_CMD` in `firmware/main/link.c`/`main.c`:
+      parse the table, answer `configured {ok:true|false}` with the table's own
+      sentence, send no `cmd` result before the ack, and send
+      `proto_hello_version(..., 3)`.
+- [ ] A bridge build that does **not** start the body's motors, audio, screen
+      or IMU; its GPIO allowlist is the permission slip.
+- [ ] Backends behind `bridge_io`: `pin.write`/`pin.read` on `driver/gpio.h`,
+      `pwm` on LEDC, then `i2c.read`/`i2c.write` against the resource's bus
+      pins and address and `adc.read` against its gpio and `atten` (with the
+      one-shot calibration `adc.read` needs). The address and the pins come
+      from `configure`, never from the op.
 - [ ] Run `core/drivers`' BME280 shape (26-byte calibration, optional 7-byte
       humidity calibration, 8 data bytes) through the same C path, or document
       that the bridge sends raw bytes and the brain decodes them.
-- [ ] `link_send_text` (or a dedicated result sender) from `firmware/main/link.c`;
-      the app answers every `cmd` with a `result` carrying the same id.
-- [ ] A compile-time or console-selected bridge mode that does **not** start
-      the body's motors, audio, screen or IMU; its GPIO allowlist is the
-      permission slip.
+- [ ] `link_send_text` (or a dedicated result sender) from
+      `firmware/main/link.c`; the app answers every `cmd` with a `result`
+      carrying the same id.
 - [ ] `bridge_io_release` on `on_lost` / unplug.
 - [ ] Firmware release/packaging for the bridge image, and the admin's board
       setup path to flash it (today it flashes `body.bin`).
+
+Until that app exists the shipped firmware still says protocol 2 and has no
+`cmd`, so a plugin body is still rejected with `bridge` on a real board.
 
 ### 2. Real-board acceptance (blocked: needs 3b and parts)
 

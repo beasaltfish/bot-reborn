@@ -10,7 +10,7 @@ import { reflexReady } from '../core/config.js';
 import { defaultReply, resolveBody } from '../core/bodies.js';
 import { verbsOf } from '../core/actions.js';
 import { frameSizes } from '../core/screens.js';
-import { PROTOCOL } from '../core/protocol.js';
+import { PROTOCOL, encode } from '../core/protocol.js';
 import { createCaptionRenderer } from './screen/caption.js';
 import { createCaptionLayer } from './screen/caption-layer.js';
 import { OpenAiCompatLlm } from '../core/providers/llm-openai-compat.js';
@@ -218,7 +218,17 @@ export function startRobot(conn, deps) {
   // A protocol-3 body is told what it owns before the first order its bridge
   // would carry out. The robot does not wait for the ack: until it arrives a
   // command is refused, and the turn's trace says the bridge is not configured.
-  if (conn.protocol === PROTOCOL) conn.send(configureOf(body));
+  // A configure over the bridge's text budget is dropped whole by the firmware,
+  // so it is not sent: that would leave the brain waiting for an ack forever
+  // and every op refused with no reason on the body's side.
+  if (conn.protocol === PROTOCOL) {
+    const configure = configureOf(body);
+    if (Buffer.byteLength(encode(configure)) > 4095) {
+      log('configure is too large for the bridge');
+    } else {
+      conn.send(configure);
+    }
+  }
 
   // Session only reports changes, and SLEEPING is where it starts.
   conn.send({ type: 'state', state: session.state });
@@ -306,9 +316,11 @@ function makeExecutor(body, conn, log, animators, resourcesGuard = null) {
 
 /**
  * The `configure` a protocol-3 body is sent: what the resolved body declared,
- * minus the two fields only the brain reads — `driver` names a decoder here,
- * `part` is the simulator's wiring. Flat arrays of strings and flat resources,
- * so the bridge can walk them without allocating.
+ * minus the fields only the brain reads — `driver` names a decoder here,
+ * `part` is the simulator's wiring — and minus `device` resources, which are
+ * local to the brain: the bridge vocabulary is gpio/i2c/adc, so sending a
+ * device would refuse the whole table at pairing. Flat arrays of strings and
+ * flat resources, so the bridge can walk them without allocating.
  * @param {import('../core/bodies.js').Body} body
  */
 function configureOf(body) {
@@ -316,9 +328,9 @@ function configureOf(body) {
     type: 'configure',
     capabilities: [...body.capabilities],
     channels: [...body.channels],
-    resources: (body.resources ?? []).map(
-      ({ driver: _driver, part: _part, ...rest }) => rest,
-    ),
+    resources: (body.resources ?? [])
+      .filter((resource) => resource.kind !== 'device')
+      .map(({ driver: _driver, part: _part, ...rest }) => rest),
   };
 }
 

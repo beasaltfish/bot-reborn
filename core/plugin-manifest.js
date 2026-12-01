@@ -29,6 +29,21 @@ const RESERVED_RESOURCE_NAMES = new Set(['__proto__', 'constructor', 'prototype'
 /** The gains an adc input may be configured to. */
 const ADC_ATTEN = new Set(['0db', '2.5db', '6db', '11db']);
 
+/** A wire resource name must fit the bridge's `char name[24]` buffer: 23
+ * UTF-8 bytes and the NUL. The firmware refuses a longer name, so the loader
+ * does too — a plugin must not install and then fail at `configure`. A
+ * `device` resource is local to the brain and never sent, so its name is not
+ * held to this buffer. */
+const RESOURCE_NAME_MAX = 23;
+const utf8 = new TextEncoder();
+
+/** The bridge's table capacity (bridge_config.h): 16 gpio/adc pins in all,
+ * 8 i2c devices and 8 adc inputs. A manifest that exceeds either would install
+ * and then make the bridge refuse the whole table at pairing. */
+const RESOURCE_PINS_MAX = 16;
+const RESOURCE_I2C_MAX = 8;
+const RESOURCE_ADC_MAX = 8;
+
 /** Device drivers the runtime can answer today. A new driver is data here. */
 export const DEVICE_DRIVERS = /** @type {const} */ (['bme280', 'hc-sr04', 'tb6612fng', 'ws2812', 'sonar-servo', 'bme280-display']);
 
@@ -60,6 +75,30 @@ export function resourcesProblem(resources) {
   /** One device per (sda, scl, address): duplicate endpoints are a bus fault. */
   /** @type {Set<string>} */
   const endpoints = new Set();
+  /** The pins the bridge also checks: gpio/adc own one, i2c shares only a
+   * (sda, scl) pair. `device` resources stay local to the brain and are not
+   * part of this claim map. */
+  /** @type {Map<number, { name: string, pair: string | null }>} */
+  const pins = new Map();
+  let pinCount = 0;
+  let i2cCount = 0;
+  let adcCount = 0;
+  /**
+   * @param {number} pin
+   * @param {string} name
+   * @param {string | null} pair
+   * @returns {string | null}
+   */
+  const claim = (pin, name, pair) => {
+    const owner = pins.get(pin);
+    // A gpio/adc pin (pair null) is owned once; an i2c line may be shared,
+    // but only by the same (sda, scl) pair.
+    if (owner && (pair === null || owner.pair !== pair)) {
+      return `"${name}" shares gpio ${pin} with "${owner.name}"`;
+    }
+    if (!owner) pins.set(pin, { name, pair });
+    return null;
+  };
   for (const resource of resources) {
     if (!isObject(resource)) return 'resources must be a list of resources';
     if (!isText(resource.name)) return 'a resource has no name';
@@ -123,7 +162,14 @@ export function resourcesProblem(resources) {
       }
       continue;
     }
+    // The bridge copies a wire resource's name into a 24-byte buffer. A
+    // `device` stayed above: it is not sent in `configure`, so this limit is
+    // the bridge's, not the manifest's.
+    if (utf8.encode(resource.name).length > RESOURCE_NAME_MAX) {
+      return 'a resource name is at most 23 bytes';
+    }
     if (resource.kind === 'i2c') {
+      if (i2cCount >= RESOURCE_I2C_MAX) return 'the table has too many i2c devices';
       for (const key of /** @type {const} */ (['sda', 'scl'])) {
         const pin = resource[key];
         if (!Number.isInteger(pin) || pin < 0 || pin > 48) {
@@ -149,6 +195,12 @@ export function resourcesProblem(resources) {
         return `two i2c resources use sda ${resource.sda}, scl ${resource.scl} at address ${resource.address}`;
       }
       endpoints.add(endpoint);
+      // The pins are the bridge's too: an i2c line may only be shared by one
+      // (sda, scl) pair, and never with a gpio or adc pin.
+      const pair = `${resource.sda}:${resource.scl}`;
+      const shared = claim(resource.sda, resource.name, pair)
+        ?? claim(resource.scl, resource.name, pair);
+      if (shared) return shared;
       // The name must be a decoder this brain actually has: a typo used to
       // load and then read bytes nobody could interpret. No driver at all is
       // allowed — the program then returns its raw bytes.
@@ -160,21 +212,30 @@ export function resourcesProblem(resources) {
           return `i2c "${resource.name}" driver "${resource.driver}" is not one this brain knows`;
         }
       }
+      i2cCount++;
       continue;
     }
     if (resource.kind === 'adc') {
+      if (adcCount >= RESOURCE_ADC_MAX) return 'the table has too many adc inputs';
+      if (pinCount >= RESOURCE_PINS_MAX) return 'the table has too many pins';
       if (!Number.isInteger(resource.gpio) || resource.gpio < 0 || resource.gpio > 48) {
         return `adc "${resource.name}" needs a gpio number`;
       }
       if (resource.atten !== undefined && !ADC_ATTEN.has(resource.atten)) {
         return `adc "${resource.name}" atten must be one of ${[...ADC_ATTEN].join(', ')}`;
       }
+      const shared = claim(resource.gpio, resource.name, null);
+      if (shared) return shared;
+      pinCount++;
+      adcCount++;
       continue;
     }
     if (resource.kind !== 'gpio') {
       return `resource "${resource.name}" is not a gpio pin, an i2c device or an adc input`;
     }
+    if (pinCount >= RESOURCE_PINS_MAX) return 'the table has too many pins';
     if (!Number.isInteger(resource.gpio)) return `resource "${resource.name}" has no gpio number`;
+    if (resource.gpio < 0 || resource.gpio > 48) return 'a gpio number must be 0..48';
     if (!DIRECTIONS.has(resource.direction)) {
       return `resource "${resource.name}" is not an input or an output`;
     }
@@ -187,6 +248,9 @@ export function resourcesProblem(resources) {
     if (resource.direction === 'output' && resource.safe !== 0 && resource.safe !== 1) {
       return `output "${resource.name}" needs a safe of 0 or 1`;
     }
+    const shared = claim(resource.gpio, resource.name, null);
+    if (shared) return shared;
+    pinCount++;
   }
   return null;
 }

@@ -269,6 +269,126 @@ test('two resources with one name are refused, whatever their kinds', () => {
   assert.match(manifestProblem(m) ?? '', /two resources are called env/);
 });
 
+test('a resource name fits the bridge name buffer: 23 bytes at most', () => {
+  /** @param {string} name */
+  const named = (name) => ({
+    ...env(),
+    resources: [...env().resources, { kind: 'gpio', name, gpio: 6, direction: 'input' }],
+  });
+  assert.equal(manifestProblem(named('n'.repeat(23))), null);
+  assert.match(manifestProblem(named('n'.repeat(24))) ?? '',
+    /a resource name is at most 23 bytes/);
+  // Twelve é are twelve characters but 24 UTF-8 bytes: the bridge's buffer
+  // cannot hold them, so the loader refuses them before install.
+  assert.match(manifestProblem(named('é'.repeat(12))) ?? '',
+    /a resource name is at most 23 bytes/);
+});
+
+test('a device name is not held to the bridge buffer', () => {
+  // `device` resources stay local to the brain and are filtered out of
+  // `configure`, so their names never reach the bridge's 24-byte field.
+  const m = {
+    ...env(),
+    commands: [],
+    resources: [
+      { name: 'd'.repeat(30), kind: 'device', driver: 'hc-sr04', trig: 5, echo: 6 },
+      env().resources[1],
+    ],
+  };
+  assert.equal(manifestProblem(m), null);
+});
+
+test('gpio, adc and i2c cannot claim the same pin', () => {
+  // The bridge's table refuses a pin shared across kinds; the loader must
+  // refuse it before install, or a valid plugin would fail at pairing.
+  const m = {
+    ...env(),
+    commands: [],
+    resources: [
+      { name: 'led', kind: 'gpio', gpio: 8, direction: 'input' },
+      { name: 'light', kind: 'adc', gpio: 8 },
+    ],
+  };
+  assert.match(manifestProblem(m) ?? '', /"light" shares gpio 8 with "led"/);
+
+  const bus = {
+    ...env(),
+    commands: [],
+    resources: [
+      { name: 'led', kind: 'gpio', gpio: 8, direction: 'input' },
+      { name: 'env', kind: 'i2c', sda: 8, scl: 9, address: 118 },
+    ],
+  };
+  assert.match(manifestProblem(bus) ?? '', /"env" shares gpio 8 with "led"/);
+
+  const adc = {
+    ...env(),
+    commands: [],
+    resources: [
+      { name: 'light', kind: 'adc', gpio: 9 },
+      { name: 'env', kind: 'i2c', sda: 8, scl: 9, address: 118 },
+    ],
+  };
+  assert.match(manifestProblem(adc) ?? '', /"env" shares gpio 9 with "light"/);
+
+  const twoBuses = {
+    ...env(),
+    commands: [],
+    resources: [
+      { name: 'env', kind: 'i2c', sda: 8, scl: 9, address: 118 },
+      { name: 'other', kind: 'i2c', sda: 9, scl: 10, address: 119 },
+    ],
+  };
+  assert.match(manifestProblem(twoBuses) ?? '', /"other" shares gpio 9 with "env"/);
+});
+
+test('two i2c devices may share one bus pair', () => {
+  const m = {
+    ...env(),
+    resources: [
+      env().resources[0],
+      { ...env().resources[0], name: 'env2', address: 119, driver: undefined },
+      env().resources[1],
+    ],
+  };
+  assert.equal(manifestProblem(m), null);
+});
+
+test('a gpio pin is 0..48, as the bridge table holds it', () => {
+  const m = { ...env(), commands: [], resources: [{ name: 'led', kind: 'gpio', gpio: 49, direction: 'input' }] };
+  assert.match(manifestProblem(m) ?? '', /a gpio number must be 0\.\.48/);
+});
+
+test('the resource table holds at most 16 gpio/adc pins', () => {
+  /** @type {any[]} */ const resources = [];
+  for (let i = 0; i < 17; i++) {
+    resources.push({ name: `p${i}`, kind: 'gpio', gpio: i, direction: 'input' });
+  }
+  const m = { ...env(), commands: [], resources };
+  assert.match(manifestProblem(m) ?? '', /the table has too many pins/);
+  assert.equal(manifestProblem({ ...m, resources: resources.slice(0, 16) }), null);
+});
+
+test('the resource table holds at most 8 i2c devices', () => {
+  /** @type {any[]} */ const resources = [];
+  for (let i = 0; i < 9; i++) {
+    resources.push({ name: `d${i}`, kind: 'i2c', sda: 8, scl: 9, address: 100 + i });
+  }
+  const m = { ...env(), commands: [], resources };
+  assert.match(manifestProblem(m) ?? '', /the table has too many i2c devices/);
+  assert.equal(manifestProblem({ ...m, resources: resources.slice(0, 8) }), null);
+});
+
+test('the resource table holds at most 8 adc inputs', () => {
+  /** @type {any[]} */ const resources = [];
+  for (let i = 0; i < 9; i++) {
+    resources.push({ name: `a${i}`, kind: 'adc', gpio: i });
+  }
+  const m = { ...env(), commands: [], resources };
+  assert.match(manifestProblem(m) ?? '', /the table has too many adc inputs/);
+  assert.equal(manifestProblem({ ...m, resources: resources.slice(0, 8) }), null);
+});
+
 test('a resource kind this stage does not know is refused by name', () => {
   const m = { ...env(), resources: [{ name: 'bus', kind: 'spi', sda: 8, scl: 9 }] };
   assert.match(manifestProblem(m) ?? '', /resource "bus" is not a gpio pin, an i2c device or an adc input/);

@@ -185,15 +185,41 @@ A protocol-3 body is told what it owns before it is sent any op. Right after
 ```
 
 `driver` and `part` are stripped: they are the brain's and the simulator's to
-read, not the bridge's. The shapes are flat arrays and flat objects, so a
+read, not the bridge's. So is every `device` resource: the bridge vocabulary is
+gpio/i2c/adc, and sending a device would make `bridge_config` refuse the whole
+table. The shapes are flat arrays and flat objects, so a
 microcontroller can walk them without allocating. The body answers
 `{ "type": "configured", "ok": true }`, or `ok: false` with a phrase the brain
 logs once and does not retry. **Only `ok: true` opens the gate**: before it
 arrives an op is refused with `bridge is not configured`, and the turn's trace
 says so. A protocol-2 body never sees a `configure` and is ready as before.
-The shared C vectors in `firmware/test/brain-messages.json` do not carry
-`configure`/`configured` yet, because the ESP32 parser is unchanged in stage
-3a; the JS cases in `test/protocol-bridge.test.js` cover them until 3b.
+The shared C vectors in `firmware/test/brain-messages.json` now carry
+`configure` and the six `cmd` shapes, and the two parsers agree on every one.
+`configure` is carried raw: only a truncated or over-4095-byte text is no
+message, because the C table does not know a resource's shape; the
+capability/channel/resource array types are `core/protocol.js`'s check before
+the frame is sent, and `bridge_config.c` repeats the resource half as it builds
+the table. The resource table is a second, host-tested step:
+`bridge_config.c` turns the whole `configure` JSON into a bounded pin/i2c/adc
+table and refuses one bad entry whole (`test_bridge_config.c`).
+`configured` is brain-ward, so it is pinned as a body frame in
+`test/firmware-vectors.test.js` and by exact output in `test_proto.c`. What is
+still pending is the ESP-IDF app slice: handling `configure`/`cmd` in
+`link.c`/`main.c`, the pwm/i2c/adc backends, flashing and real-board
+acceptance.
+
+Known parser differences, all pre-existing and deliberate:
+
+- The C parser reads the length-limited prefix and ignores anything after the
+  first JSON value, so trailing bytes after a valid frame still parse
+  (`parses_only_len_bytes` pins the prefix hand-off); `core/protocol.js`
+  requires the whole string.
+- An unknown op name, and every `device.*` op, is carried by the C parser and
+  refused on the wire by `core/protocol.js`. The bridge decides what it
+  executes, so these are never brain-sent ops.
+- `configured` is brain-ward, so it cannot live in the brain→body vector file;
+  the writer test in `test_proto.c` and the body-frame test in
+  `test/firmware-vectors.test.js` cover it.
 
 The simulator answers both: the board runtime (`sim/firmware/runtime.js`)
 installs the table and then acks `configure`, `sim/main.js` stores the table it

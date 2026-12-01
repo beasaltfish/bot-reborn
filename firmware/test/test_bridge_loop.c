@@ -27,10 +27,10 @@ static const bridge_pin_t PINS[] = {
 static void answer(const brain_msg_t *m, bridge_io_t *io, char *buf, size_t cap) {
   const char *error = NULL;
   int value = 0;
-  bool ok = m->cmd_write
+  bool ok = m->cmd_pin_write
     ? bridge_io_write(io, m->cmd_pin, m->cmd_level, m->cmd_safe, &error)
     : bridge_io_read(io, m->cmd_pin, &value, &error);
-  if (ok) proto_result_value(buf, cap, m->cmd_id, m->cmd_write ? m->cmd_level : value);
+  if (ok) proto_result_value(buf, cap, m->cmd_id, m->cmd_pin_write ? m->cmd_level : value);
   else proto_result_error(buf, cap, m->cmd_id, error);
 }
 

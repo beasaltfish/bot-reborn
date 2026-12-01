@@ -1,9 +1,8 @@
-// The bridge's half of protocol 3 that the shared C vectors cannot cover yet:
-// `configure`/`configured`, and the i2c/adc `cmd` shapes. The ESP32 parser is
-// unchanged in stage 3a (it still reads `pin.write`/`pin.read` only), so these
-// cases live here rather than in firmware/test/brain-messages.json. When the
-// bridge app lands (3b), the shared file can take them and this file keeps the
-// cases that are brain-side only.
+// The bridge's half of protocol 3: `configure`/`configured` and the six
+// `cmd` shapes. The shapes the shared C vectors carry (firmware/test/
+// brain-messages.json) are judged by core/protocol.js there too; the cases
+// that are brain-side only — deep arg checks, the unsendable shapes — live
+// here.
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -72,7 +71,7 @@ test('an i2c/adc op that names an address or a pin is refused', () => {
   assert.equal(at('adc.read', { target: 'light', pin: 34 }), true);
 });
 
-test('a bad id, target, read count, byte list or safe value is refused', () => {
+test('a bad id, pin, level, target, read count, byte list or safe value is refused', () => {
   /** @param {string} op @param {object} args @param {object} [extra] */
   const cmd = (op, args, extra = {}) => refused({ type: 'cmd', id: 1, op, args, timeoutMs: 100, ...extra }, 'brain');
   assert.equal(refused({ type: 'cmd', id: 0, op: 'pin.read', args: { pin: 4 } }, 'brain'), true);
@@ -94,14 +93,21 @@ test('a bad id, target, read count, byte list or safe value is refused', () => {
   assert.equal(cmd('pwm', { pin: 5, us: 'fast' }, { safe: 0 }), true);
   assert.equal(cmd('pwm', { pin: 5, us: 20001 }, { safe: 0 }), true);
   assert.equal(cmd('pwm', { pin: 5, us: -1 }, { safe: 0 }), true);
+  assert.equal(cmd('pin.read', { pin: 49 }), true);
+  assert.equal(cmd('pin.write', { pin: 5, level: 2 }, { safe: 0 }), true);
   assert.equal(cmd('pin.write', { pin: 5, level: 1 }), true, 'a write needs safe');
   assert.equal(cmd('pin.write', { pin: 5, level: 1 }, { safe: 2 }), true);
   assert.equal(cmd('device.sample', { device: 'env' }), true, 'device ops stay off the shared wire');
 });
 
-test('a configure vector is not in the shared C file until the bridge app exists', () => {
+test('the shared C file carries a configure and the six cmd shapes', () => {
   const vectors = JSON.parse(readFileSync(new URL('../firmware/test/brain-messages.json', import.meta.url), 'utf8'));
   const types = new Set(vectors.map((/** @type {{ type: string | null }} */ v) => v.type));
-  assert.equal(types.has('configure'), false);
-  assert.equal(types.has('configured'), false);
+  assert.equal(types.has('configure'), true);
+  const ops = new Set(vectors
+    .filter((/** @type {{ text: string, type: string | null }} */ v) => v.type === 'cmd')
+    .map((/** @type {{ text: string }} */ v) => JSON.parse(v.text).op));
+  for (const op of ['pin.write', 'pin.read', 'pwm', 'i2c.read', 'i2c.write', 'adc.read']) {
+    assert.equal(ops.has(op), true, op);
+  }
 });

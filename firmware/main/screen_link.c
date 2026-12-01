@@ -191,7 +191,9 @@ void screen_link_start(const settings_t *s) {
     .buffer_size = 4096,
     .disable_auto_reconnect = true,   /* retry_t decides when, as the body link does */
     .network_timeout_ms = 3000,
-    .task_stack = 6144,
+    /* Same 4 KB by-value brain_msg_t as the body link; a screen frame arrives
+       on this task too, so leave the parse room. */
+    .task_stack = 8192,
   };
   client = esp_websocket_client_init(&cfg);
   esp_websocket_register_events(client, WEBSOCKET_EVENT_ANY, on_event, NULL);
