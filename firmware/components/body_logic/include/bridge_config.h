@@ -19,10 +19,12 @@
 #define BRIDGE_CONFIG_MAX_PINS 16
 #define BRIDGE_CONFIG_MAX_I2C 8
 #define BRIDGE_CONFIG_MAX_ADC 8
-/* A resource name is 23 UTF-8 bytes at most (23 characters in ASCII), the
-   same limit core/plugin-manifest.js holds a manifest to; longer names are
-   refused, not cut, because a cut name would make two resources look like one.
-   The buffer keeps the NUL. */
+/* A resource name is 23 UTF-8 bytes at most, the same limit
+   core/plugin-manifest.js holds a wire resource (gpio/i2c/adc) to; longer
+   names are refused, not cut, because a cut name would make two resources look
+   like one. `device` resources are local to the brain and are not on the
+   bridge, so their names are not held to this buffer. The buffer keeps the
+   NUL. */
 #define BRIDGE_CONFIG_NAME_LEN 23
 #define BRIDGE_CONFIG_NAME_MAX (BRIDGE_CONFIG_NAME_LEN + 1)
 
@@ -67,7 +69,12 @@ typedef struct {
    audio codec's. Empty and absent `resources` are a valid empty table. On any
    bad entry the table is refused whole: false, `out` left empty, and `error`
    points at a fixed sentence, never at storage the caller frees (NULL on
-   success; an unknown kind's sentence lives in one static buffer). */
+   success; an unknown kind's sentence lives in one static buffer).
+
+   TODO(3b-2): spec §5.5 exempts a resource from the reserved set when it
+   belongs to the same-named enabled channel and has the matching direction.
+   This slice has no channel-to-pin map yet, so it refuses every overlap
+   unconditionally; the exemption belongs with the app wiring. */
 bool bridge_config_parse(const char *json, const bridge_pin_t *reserved,
                          size_t reserved_count, bridge_config_t *out,
                          const char **error);

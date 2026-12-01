@@ -7,6 +7,7 @@
 #include "check.h"
 #include "bridge_config.h"
 #include "bridge_io.h"
+#include "proto.h"
 
 /* A configure as the brain sends it; `resources` is spliced in whole. */
 static const char *configure_with(const char *resources, char *buf, size_t cap) {
@@ -108,6 +109,26 @@ static void several_i2c_devices_may_share_a_bus(void) {
   CHECK_EQ_INT(cfg.i2c[1].speed, 0);
 }
 
+/* The loader refuses these before install; the table must too, or a plugin
+   could install and then be refused at pairing. */
+static void refuses_one_bus_with_two_speeds_or_endpoints(void) {
+  refuses("[{\"kind\":\"i2c\",\"name\":\"env\",\"sda\":1,\"scl\":2,\"address\":118,\"speed\":100000},"
+          " {\"kind\":\"i2c\",\"name\":\"other\",\"sda\":1,\"scl\":2,\"address\":119,\"speed\":400000}]",
+          "i2c devices on one bus must share one speed");
+  /* A speed the manifest named, against one it left to the chip, is two speeds. */
+  refuses("[{\"kind\":\"i2c\",\"name\":\"env\",\"sda\":1,\"scl\":2,\"address\":118,\"speed\":100000},"
+          " {\"kind\":\"i2c\",\"name\":\"other\",\"sda\":1,\"scl\":2,\"address\":119}]",
+          "i2c devices on one bus must share one speed");
+  refuses("[{\"kind\":\"i2c\",\"name\":\"env\",\"sda\":1,\"scl\":2,\"address\":118},"
+          " {\"kind\":\"i2c\",\"name\":\"other\",\"sda\":1,\"scl\":2,\"address\":118}]",
+          "two i2c devices have the same bus and address");
+  /* One bus, one speed, two addresses: still two devices. */
+  bridge_config_t cfg = parse_ok(
+    "[{\"kind\":\"i2c\",\"name\":\"env\",\"sda\":1,\"scl\":2,\"address\":118,\"speed\":100000},"
+    " {\"kind\":\"i2c\",\"name\":\"other\",\"sda\":1,\"scl\":2,\"address\":119,\"speed\":100000}]");
+  CHECK_EQ_INT(cfg.i2c_count, 2);
+}
+
 static void refuses_duplicate_names(void) {
   refuses("[{\"kind\":\"gpio\",\"name\":\"x\",\"gpio\":5,\"direction\":\"input\"},"
           " {\"kind\":\"adc\",\"name\":\"x\",\"gpio\":34}]",
@@ -199,20 +220,20 @@ static void refuses_unknown_or_missing_kinds(void) {
           "a resource has no name");
 }
 
-/* The brain and the bridge use one name limit: 23 characters, the bridge's
-   buffer less the NUL. A 24th character would load in the brain and fail here,
+/* The brain and the bridge use one name limit: 23 UTF-8 bytes, the bridge's
+   buffer less the NUL. A 24th byte would load in the brain and fail here,
    so the loader refuses it instead. */
-static void name_limit_is_23_characters(void) {
+static void name_limit_is_23_bytes(void) {
   bridge_config_t cfg = parse_ok(
     "[{\"kind\":\"gpio\",\"name\":\"abcdefghijklmnopqrstuvw\",\"gpio\":5,\"direction\":\"input\"}]");
   CHECK_EQ_INT(cfg.pin_count, 1);
   CHECK_EQ_INT(strlen(cfg.pins[0].name), 23);
   refuses("[{\"kind\":\"gpio\",\"name\":\"abcdefghijklmnopqrstuvwx\",\"gpio\":5,\"direction\":\"input\"}]",
-          "a resource name is at most 23 characters");
+          "a resource name is at most 23 bytes");
   /* Twelve é are 24 bytes: the brain's limit and the bridge's buffer are both
      byte counts, so the same name is refused on both sides. */
   refuses("[{\"kind\":\"gpio\",\"name\":\"éééééééééééé\",\"gpio\":5,\"direction\":\"input\"}]",
-          "a resource name is at most 23 characters");
+          "a resource name is at most 23 bytes");
 }
 
 static void refuses_a_bad_document(void) {
@@ -282,18 +303,70 @@ static void refuses_a_table_that_is_too_large(void) {
   refuses(resources, "the table has too many adc inputs");
 }
 
+/* The biggest table the plan promises: 16 gpio/adc pins and 8 i2c devices,
+   each named to the 23-byte limit. It has to survive the protocol frame the
+   bridge buffers and the table parser, not be dropped as MSG_NONE. */
+static void long_name(char *dst, char prefix, int i) {
+  snprintf(dst, BRIDGE_CONFIG_NAME_MAX, "%c%02dabcdefghijklmnopqrst", prefix, i);
+}
+
+static void the_largest_table_fits_the_frame(void) {
+  static char resources[PROTO_TEXT_MAX];
+  static char json[PROTO_TEXT_MAX];
+  size_t n = 0;
+  char name[BRIDGE_CONFIG_NAME_MAX];
+
+  n += (size_t)snprintf(resources + n, sizeof resources - n, "[");
+  for (int i = 0; i < 8; i++) {
+    long_name(name, 'g', i);
+    n += (size_t)snprintf(resources + n, sizeof resources - n,
+      "%s{\"kind\":\"gpio\",\"name\":\"%s\",\"gpio\":%d,\"direction\":\"input\"}",
+      n > 1 ? "," : "", name, 2 + i);
+  }
+  for (int i = 0; i < 8; i++) {
+    long_name(name, 'a', i);
+    n += (size_t)snprintf(resources + n, sizeof resources - n,
+      "%s{\"kind\":\"adc\",\"name\":\"%s\",\"gpio\":%d,\"atten\":\"11db\"}",
+      n > 1 ? "," : "", name, 10 + i);
+  }
+  for (int i = 0; i < 8; i++) {
+    long_name(name, 'i', i);
+    n += (size_t)snprintf(resources + n, sizeof resources - n,
+      "%s{\"kind\":\"i2c\",\"name\":\"%s\",\"sda\":20,\"scl\":21,\"address\":%d,"
+      "\"speed\":100000}", n > 1 ? "," : "", name, 100 + i);
+  }
+  n += (size_t)snprintf(resources + n, sizeof resources - n, "]");
+  CHECK(n < sizeof resources);
+
+  configure_with(resources, json, sizeof json);
+  CHECK(strlen(json) < PROTO_TEXT_MAX);
+  brain_msg_t m = proto_parse(json, strlen(json));
+  CHECK_EQ_INT(m.type, MSG_CONFIGURE);
+  CHECK_EQ_STR(m.raw, json);
+
+  bridge_config_t cfg;
+  const char *error = NULL;
+  CHECK(bridge_config_parse(m.raw, NULL, 0, &cfg, &error));
+  CHECK(error == NULL);
+  CHECK_EQ_INT(cfg.pin_count, 8);
+  CHECK_EQ_INT(cfg.adc_count, 8);
+  CHECK_EQ_INT(cfg.i2c_count, 8);
+}
+
 int main(void) {
   parses_a_whole_table();
   an_input_needs_no_safe();
   empty_and_absent_resources_are_valid();
   several_i2c_devices_may_share_a_bus();
+  refuses_one_bus_with_two_speeds_or_endpoints();
   refuses_duplicate_names();
   refuses_overlapping_pins();
   refuses_bad_ranges_and_fields();
   refuses_a_pin_the_board_keeps();
   refuses_unknown_or_missing_kinds();
-  name_limit_is_23_characters();
+  name_limit_is_23_bytes();
   refuses_a_bad_document();
   refuses_a_table_that_is_too_large();
+  the_largest_table_fits_the_frame();
   CHECK_DONE();
 }

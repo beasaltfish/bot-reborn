@@ -12,7 +12,7 @@ static const char NOT_OBJECT[] = "configure is not an object";
 static const char NOT_ARRAY[] = "resources must be an array";
 static const char NOT_RESOURCE[] = "a resource is not an object";
 static const char NO_NAME[] = "a resource has no name";
-static const char NAME_TOO_LONG[] = "a resource name is at most 23 characters";
+static const char NAME_TOO_LONG[] = "a resource name is at most 23 bytes";
 static const char DUPLICATE_NAME[] = "two resources have the same name";
 static const char UNKNOWN_KIND[] = "a resource has no kind";
 static const char GPIO_MISSING[] = "a gpio resource has no gpio number";
@@ -24,6 +24,8 @@ static const char I2C_ADDRESS_MISSING[] = "an i2c resource needs an address 0..1
 static const char I2C_ADDRESS_RANGE[] = "an i2c address must be 0..127";
 static const char I2C_SAME[] = "i2c sda and scl must differ";
 static const char I2C_SPEED[] = "an i2c speed must be a positive whole number";
+static const char I2C_BUS_SPEED[] = "i2c devices on one bus must share one speed";
+static const char I2C_ENDPOINT[] = "two i2c devices have the same bus and address";
 static const char ADC_MISSING[] = "an adc resource has no gpio number";
 static const char ADC_ATTEN[] = "an adc atten must be 0db, 2.5db, 6db or 11db";
 static const char RESERVED[] = "a pin is reserved for this board";
@@ -36,6 +38,10 @@ static const char NO_OUT[] = "no table to fill";
 /* One sentence names the kind that was refused. The buffer is static, so a
    later parse overwrites it; the firmware parses a configure one at a time. */
 static char unknown_kind_sentence[64];
+
+/* Every sentence here is also in firmware/test/bridge-errors.json, which both
+   proto_configured's escaping test and core/protocol.js read. Edit the two
+   together. */
 
 static const char *unknown_kind(const cJSON *kind) {
   if (!cJSON_IsString(kind) || kind->valuestring[0] == '\0') return UNKNOWN_KIND;
@@ -184,6 +190,15 @@ static bool parse_i2c(const cJSON *item, const char *name,
   if (!i2c_line_free(out, sda, scl, sda) || !i2c_line_free(out, sda, scl, scl)) {
     *why = PIN_CLAIMED;
     return false;
+  }
+  /* One bus, one speed; one endpoint, one device. core/plugin-manifest.js
+     refuses the same two before install, so a table cannot pass there and be
+     refused here, or the other way round. */
+  for (size_t i = 0; i < out->i2c_count; i++) {
+    const bridge_config_i2c_t *other = &out->i2c[i];
+    if (other->sda != sda || other->scl != scl) continue;
+    if (other->speed != bus.speed) { *why = I2C_BUS_SPEED; return false; }
+    if (other->address == address) { *why = I2C_ENDPOINT; return false; }
   }
   bus.sda = sda;
   bus.scl = scl;

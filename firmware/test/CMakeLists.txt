@@ -37,6 +37,7 @@ foreach(src ${TESTS})
   target_link_libraries(${name} body_logic)
   target_compile_options(${name} PRIVATE -Wall -Wextra -Werror)
   target_compile_definitions(${name} PRIVATE VECTORS="${CMAKE_CURRENT_SOURCE_DIR}/brain-messages.json"
+                                          BRIDGE_ERRORS="${CMAKE_CURRENT_SOURCE_DIR}/bridge-errors.json"
                                           SHAKE_CASES="${CMAKE_CURRENT_SOURCE_DIR}/shake-cases.json"
                                           MOTOR_CASES="${CMAKE_CURRENT_SOURCE_DIR}/motor-cases.json"
                                           SCREENS_JSON="${CMAKE_CURRENT_SOURCE_DIR}/../../core/screens.json")

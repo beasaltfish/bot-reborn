@@ -90,13 +90,13 @@ static bool known_op_args(const char *op, const cJSON *j, const cJSON *args,
     const cJSON *safe = cJSON_GetObjectItemCaseSensitive(j, "safe");
     if (!whole_between(pin, 0, PROTO_MAX_GPIO) || !whole_between(level, 0, 1)
         || !whole_between(safe, 0, 1)) return false;
-    m->cmd_write = true;
+    m->cmd_pin_write = true;
     m->cmd_pin = pin->valueint;
     m->cmd_level = level->valueint;
     m->cmd_safe = safe->valueint;
   } else if (strcmp(op, "pin.read") == 0) {
     if (!whole_between(pin, 0, PROTO_MAX_GPIO)) return false;
-    m->cmd_write = false;
+    m->cmd_pin_write = false;
     m->cmd_pin = pin->valueint;
   } else if (strcmp(op, "pwm") == 0) {
     const cJSON *us = cJSON_GetObjectItemCaseSensitive(args, "us");
@@ -205,6 +205,10 @@ int proto_result_value(char *buf, size_t cap, int id, int value) {
 }
 
 int proto_result_bytes(char *buf, size_t cap, int id, const int *bytes, size_t n) {
+  if (n > PROTO_MAX_BYTES || (bytes == NULL && n > 0)) return -1;
+  for (size_t i = 0; i < n; i++) {
+    if (bytes[i] < 0 || bytes[i] > 255) return -1;
+  }
   int k = snprintf(buf, cap, "{\"type\":\"result\",\"id\":%d,\"ok\":true,\"value\":[", id);
   if (k < 0 || (size_t)k >= cap) return -1;
   size_t used = (size_t)k;
@@ -218,17 +222,61 @@ int proto_result_bytes(char *buf, size_t cap, int id, const int *bytes, size_t n
   return (int)(used + (size_t)k);
 }
 
+/* `s` written into buf at `*used` as a JSON string body: `"` and `\` are
+   escaped, and a control character becomes \u00XX. A phrase may name a
+   resource whose kind came off the wire, so it is escaped, not trusted. */
+static bool put_json_text(char *buf, size_t cap, size_t *used, const char *s) {
+  for (; *s; s++) {
+    unsigned char c = (unsigned char)*s;
+    char piece[8];
+    size_t n = 1;
+    if (c == '"' || c == '\\') {
+      piece[0] = '\\';
+      piece[1] = (char)c;
+      n = 2;
+    } else if (c < 0x20) {
+      snprintf(piece, sizeof piece, "\\u%04x", c);
+      n = 6;
+    } else {
+      piece[0] = (char)c;
+    }
+    if (*used + n >= cap) return false;
+    memcpy(buf + *used, piece, n);
+    *used += n;
+  }
+  return true;
+}
+
+/* The frame body after the opening quote up to (not including) the closing
+   quote and brace. Returns the length, or -1 if it does not fit. */
+static int finish_text(char *buf, size_t cap, size_t used) {
+  if (used + 2 >= cap) return -1;
+  buf[used++] = '"';
+  buf[used++] = '}';
+  buf[used] = '\0';
+  return (int)used;
+}
+
 int proto_configured(char *buf, size_t cap, bool ok, const char *error) {
   int n;
   if (ok) n = snprintf(buf, cap, "{\"type\":\"configured\",\"ok\":true}");
-  else if (error) n = snprintf(buf, cap, "{\"type\":\"configured\",\"ok\":false,\"error\":\"%s\"}", error);
-  else n = snprintf(buf, cap, "{\"type\":\"configured\",\"ok\":false}");
+  else if (error) {
+    n = snprintf(buf, cap, "{\"type\":\"configured\",\"ok\":false,\"error\":\"");
+    if (n < 0 || (size_t)n >= cap) return -1;
+    size_t used = (size_t)n;
+    if (!put_json_text(buf, cap, &used, error)) return -1;
+    n = finish_text(buf, cap, used);
+    return n;
+  } else n = snprintf(buf, cap, "{\"type\":\"configured\",\"ok\":false}");
   return n < 0 || (size_t)n >= cap ? -1 : n;
 }
 
 int proto_result_error(char *buf, size_t cap, int id, const char *error) {
-  int n = snprintf(buf, cap, "{\"type\":\"result\",\"id\":%d,\"ok\":false,\"error\":\"%s\"}", id, error);
-  return n < 0 || (size_t)n >= cap ? -1 : n;
+  int n = snprintf(buf, cap, "{\"type\":\"result\",\"id\":%d,\"ok\":false,\"error\":\"", id);
+  if (n < 0 || (size_t)n >= cap) return -1;
+  size_t used = (size_t)n;
+  if (!put_json_text(buf, cap, &used, error)) return -1;
+  return finish_text(buf, cap, used);
 }
 
 int proto_hello_screen(char *buf, size_t cap, const char *token, int w, int h) {

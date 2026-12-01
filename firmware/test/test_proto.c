@@ -126,10 +126,11 @@ static void textasm_starts_over_at_offset_zero(void) {
 
 static void textasm_drops_an_overlong_frame(void) {
   textasm_t t = {0};
-  char big[600];
+  static char big[PROTO_TEXT_MAX + 16];
   memset(big, 'x', sizeof big);
-  CHECK(!textasm_feed(&t, big, 300, 0, 600));
-  CHECK(!textasm_feed(&t, big + 300, 300, 300, 600));
+  size_t big_n = PROTO_TEXT_MAX + 8;
+  CHECK(!textasm_feed(&t, big, 300, 0, big_n));
+  CHECK(!textasm_feed(&t, big + 300, big_n - 300, 300, big_n));
   CHECK(textasm_feed(&t, "{\"type\":\"stop\"}", 15, 0, 15));
   CHECK_EQ_STR(t.buf, "{\"type\":\"stop\"}");
 }
@@ -141,7 +142,7 @@ static void reads_a_cmd(void) {
   CHECK_EQ_INT(m.type, MSG_CMD);
   CHECK_EQ_INT(m.cmd_id, 7);
   CHECK_EQ_INT(m.cmd_pin, 5);
-  CHECK(m.cmd_write);
+  CHECK(m.cmd_pin_write);
   CHECK_EQ_INT(m.cmd_level, 1);
   CHECK_EQ_INT(m.cmd_safe, 0);
   CHECK_EQ_STR(m.cmd_op, "pin.write");
@@ -150,7 +151,7 @@ static void reads_a_cmd(void) {
   const char *read = "{\"type\":\"cmd\",\"id\":8,\"op\":\"pin.read\",\"args\":{\"pin\":4}}";
   brain_msg_t r = proto_parse(read, strlen(read));
   CHECK_EQ_INT(r.type, MSG_CMD);
-  CHECK(!r.cmd_write);
+  CHECK(!r.cmd_pin_write);
   CHECK_EQ_INT(r.cmd_pin, 4);
   CHECK_EQ_STR(r.cmd_op, "pin.read");
   CHECK_EQ_STR(r.raw, "{\"pin\":4}");
@@ -280,18 +281,19 @@ static size_t build_configure(char *s, size_t total) {
   return total;
 }
 
-/* raw[512] holds 511 bytes and the NUL. textasm already drops a longer frame;
-   proto_parse refuses it even when called directly. */
-static void refuses_a_configure_over_511_bytes(void) {
-  static char s[600];
+/* raw[PROTO_TEXT_MAX] holds PROTO_TEXT_MAX - 1 bytes and the NUL. textasm
+   already drops a longer frame; proto_parse refuses it even when called
+   directly. */
+static void refuses_a_configure_over_the_text_budget(void) {
+  static char s[PROTO_TEXT_MAX + 16];
 
-  size_t n = build_configure(s, 511);
+  size_t n = build_configure(s, PROTO_TEXT_MAX - 1);
   brain_msg_t m = proto_parse(s, n);
   CHECK_EQ_INT(m.type, MSG_CONFIGURE);
-  CHECK_EQ_INT(strlen(m.raw), 511);
+  CHECK_EQ_INT(strlen(m.raw), PROTO_TEXT_MAX - 1);
   CHECK_EQ_STR(m.raw, s);
 
-  n = build_configure(s, 512);
+  n = build_configure(s, PROTO_TEXT_MAX);
   CHECK_EQ_INT(proto_parse(s, n).type, MSG_NONE);
 }
 
@@ -331,7 +333,70 @@ static void writes_a_byte_result(void) {
   CHECK_EQ_INT(proto_result_bytes(buf, sizeof buf, 2, NULL, 0), (int)strlen(empty));
   CHECK_EQ_STR(buf, empty);
 
+  /* 65 is one over the bound, a byte outside 0..255 is not a byte, and a
+     NULL list with n > 0 is a caller bug, not a frame. */
+  static int too_many[PROTO_MAX_BYTES + 1];
+  CHECK_EQ_INT(proto_result_bytes(buf, sizeof buf, 9, too_many, PROTO_MAX_BYTES + 1), -1);
+  const int high[] = { 0, 256 };
+  const int low[] = { -1, 0 };
+  CHECK_EQ_INT(proto_result_bytes(buf, sizeof buf, 9, high, 2), -1);
+  CHECK_EQ_INT(proto_result_bytes(buf, sizeof buf, 9, low, 2), -1);
+  CHECK_EQ_INT(proto_result_bytes(buf, sizeof buf, 9, NULL, 1), -1);
+
   CHECK_EQ_INT(proto_result_bytes(buf, 20, 9, bytes, 3), -1);
+}
+
+/* A table sentence may name a resource kind that came off the wire, so a
+   quote, a backslash or a control character in it must not make a frame the
+   brain drops. */
+static void escapes_a_configured_phrase(void) {
+  char buf[128];
+  const char *phrase = "unknown resource kind \"p\\wm\"\n";
+  int n = proto_configured(buf, sizeof buf, false, phrase);
+  CHECK(n > 0);
+  cJSON *j = cJSON_Parse(buf);
+  CHECK(cJSON_IsObject(j));
+  CHECK_EQ_STR(cJSON_GetObjectItem(j, "error")->valuestring, phrase);
+  cJSON_Delete(j);
+
+  n = proto_result_error(buf, sizeof buf, 8, phrase);
+  CHECK(n > 0);
+  j = cJSON_Parse(buf);
+  CHECK(cJSON_IsObject(j));
+  CHECK_EQ_STR(cJSON_GetObjectItem(j, "error")->valuestring, phrase);
+  cJSON_Delete(j);
+
+  /* The escaped form is longer, so a buffer that held the raw phrase can now
+     be too small; that is a refusal, not a cut frame. */
+  CHECK_EQ_INT(proto_configured(buf, 20, false, phrase), -1);
+}
+
+/* Every sentence the table can emit, fed to proto_configured, parses back.
+   The same file is read by test/firmware-vectors.test.js through
+   core/protocol.js. */
+static void every_table_sentence_is_a_json_frame(void) {
+  char *text = read_file(BRIDGE_ERRORS);
+  cJSON *all = cJSON_Parse(text);
+  CHECK(cJSON_IsArray(all));
+  int n = 0;
+  cJSON *sentence;
+  cJSON_ArrayForEach(sentence, all) {
+    CHECK(cJSON_IsString(sentence));
+    char buf[256];
+    CHECK(proto_configured(buf, sizeof buf, false, sentence->valuestring) > 0);
+    cJSON *frame = cJSON_Parse(buf);
+    if (!cJSON_IsObject(frame)) {
+      fprintf(stderr, "table sentence is not a frame: %s\n", sentence->valuestring);
+      check_failures++;
+    } else {
+      CHECK_EQ_STR(cJSON_GetObjectItem(frame, "error")->valuestring, sentence->valuestring);
+    }
+    cJSON_Delete(frame);
+    n++;
+  }
+  CHECK(n >= 20);
+  cJSON_Delete(all);
+  free(text);
 }
 
 static void the_bridge_hello_is_protocol_three(void) {
@@ -356,10 +421,12 @@ int main(void) {
   reads_each_bridge_op();
   refuses_a_malformed_known_op();
   keeps_a_configure_whole();
-  refuses_a_configure_over_511_bytes();
+  refuses_a_configure_over_the_text_budget();
   writes_a_result();
   writes_a_configured();
   writes_a_byte_result();
+  escapes_a_configured_phrase();
+  every_table_sentence_is_a_json_frame();
   the_bridge_hello_is_protocol_three();
   the_screen_hello_carries_the_panel_size();
   agrees_with_the_shared_vectors();
