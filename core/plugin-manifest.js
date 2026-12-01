@@ -37,6 +37,12 @@ const ADC_ATTEN = new Set(['0db', '2.5db', '6db', '11db']);
 const RESOURCE_NAME_MAX = 23;
 const utf8 = new TextEncoder();
 
+/** The bridge's table capacity (bridge_config.h): 16 gpio/adc pins in all, and
+ * 8 i2c devices. A manifest that exceeds either would install and then make
+ * the bridge refuse the whole table at pairing. */
+const RESOURCE_PINS_MAX = 16;
+const RESOURCE_I2C_MAX = 8;
+
 /** Device drivers the runtime can answer today. A new driver is data here. */
 export const DEVICE_DRIVERS = /** @type {const} */ (['bme280', 'hc-sr04', 'tb6612fng', 'ws2812', 'sonar-servo', 'bme280-display']);
 
@@ -73,6 +79,8 @@ export function resourcesProblem(resources) {
    * part of this claim map. */
   /** @type {Map<number, { name: string, pair: string | null }>} */
   const pins = new Map();
+  let pinCount = 0;
+  let i2cCount = 0;
   /**
    * @param {number} pin
    * @param {string} name
@@ -159,6 +167,7 @@ export function resourcesProblem(resources) {
       return 'a resource name is at most 23 bytes';
     }
     if (resource.kind === 'i2c') {
+      if (i2cCount >= RESOURCE_I2C_MAX) return 'the table has too many i2c devices';
       for (const key of /** @type {const} */ (['sda', 'scl'])) {
         const pin = resource[key];
         if (!Number.isInteger(pin) || pin < 0 || pin > 48) {
@@ -201,9 +210,11 @@ export function resourcesProblem(resources) {
           return `i2c "${resource.name}" driver "${resource.driver}" is not one this brain knows`;
         }
       }
+      i2cCount++;
       continue;
     }
     if (resource.kind === 'adc') {
+      if (pinCount >= RESOURCE_PINS_MAX) return 'the table has too many pins';
       if (!Number.isInteger(resource.gpio) || resource.gpio < 0 || resource.gpio > 48) {
         return `adc "${resource.name}" needs a gpio number`;
       }
@@ -212,14 +223,15 @@ export function resourcesProblem(resources) {
       }
       const shared = claim(resource.gpio, resource.name, null);
       if (shared) return shared;
+      pinCount++;
       continue;
     }
     if (resource.kind !== 'gpio') {
       return `resource "${resource.name}" is not a gpio pin, an i2c device or an adc input`;
     }
-    if (!Number.isInteger(resource.gpio) || resource.gpio < 0 || resource.gpio > 48) {
-      return `resource "${resource.name}" needs a gpio number`;
-    }
+    if (pinCount >= RESOURCE_PINS_MAX) return 'the table has too many pins';
+    if (!Number.isInteger(resource.gpio)) return `resource "${resource.name}" has no gpio number`;
+    if (resource.gpio < 0 || resource.gpio > 48) return 'a gpio number must be 0..48';
     if (!DIRECTIONS.has(resource.direction)) {
       return `resource "${resource.name}" is not an input or an output`;
     }
@@ -234,6 +246,7 @@ export function resourcesProblem(resources) {
     }
     const shared = claim(resource.gpio, resource.name, null);
     if (shared) return shared;
+    pinCount++;
   }
   return null;
 }

@@ -356,7 +356,27 @@ test('two i2c devices may share one bus pair', () => {
 
 test('a gpio pin is 0..48, as the bridge table holds it', () => {
   const m = { ...env(), commands: [], resources: [{ name: 'led', kind: 'gpio', gpio: 49, direction: 'input' }] };
-  assert.match(manifestProblem(m) ?? '', /resource "led" needs a gpio number/);
+  assert.match(manifestProblem(m) ?? '', /a gpio number must be 0\.\.48/);
+});
+
+test('the resource table holds at most 16 gpio/adc pins', () => {
+  /** @type {any[]} */ const resources = [];
+  for (let i = 0; i < 17; i++) {
+    resources.push({ name: `p${i}`, kind: 'gpio', gpio: i, direction: 'input' });
+  }
+  const m = { ...env(), commands: [], resources };
+  assert.match(manifestProblem(m) ?? '', /the table has too many pins/);
+  assert.equal(manifestProblem({ ...m, resources: resources.slice(0, 16) }), null);
+});
+
+test('the resource table holds at most 8 i2c devices', () => {
+  /** @type {any[]} */ const resources = [];
+  for (let i = 0; i < 9; i++) {
+    resources.push({ name: `d${i}`, kind: 'i2c', sda: 8, scl: 9, address: 100 + i });
+  }
+  const m = { ...env(), commands: [], resources };
+  assert.match(manifestProblem(m) ?? '', /the table has too many i2c devices/);
+  assert.equal(manifestProblem({ ...m, resources: resources.slice(0, 8) }), null);
 });
 
 test('a resource kind this stage does not know is refused by name', () => {

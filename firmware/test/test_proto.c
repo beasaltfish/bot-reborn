@@ -367,8 +367,16 @@ static void escapes_a_configured_phrase(void) {
   cJSON_Delete(j);
 
   /* The escaped form is longer, so a buffer that held the raw phrase can now
-     be too small; that is a refusal, not a cut frame. */
-  CHECK_EQ_INT(proto_configured(buf, 20, false, phrase), -1);
+     be too small; that is a refusal, not a cut frame. 42 is one over the
+     fixed prefix, so the buffer ends exactly at the escaped body: the failure
+     is on the escaping path, not just before it. */
+  const size_t escaped_len = strlen(phrase) + 2 + 1 + 5;  /* two quotes, one backslash, one newline */
+  CHECK_EQ_INT(proto_configured(buf, 42 + escaped_len - 1, false, phrase), -1);
+
+  /* A phrase pointer can be NULL: it is an empty error, not a crash. */
+  CHECK_EQ_INT(proto_result_error(buf, sizeof buf, 8, NULL),
+               (int)strlen("{\"type\":\"result\",\"id\":8,\"ok\":false,\"error\":\"\"}"));
+  CHECK_EQ_STR(buf, "{\"type\":\"result\",\"id\":8,\"ok\":false,\"error\":\"\"}");
 }
 
 /* Every sentence the table can emit, fed to proto_configured, parses back.

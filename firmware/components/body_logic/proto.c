@@ -226,6 +226,7 @@ int proto_result_bytes(char *buf, size_t cap, int id, const int *bytes, size_t n
    escaped, and a control character becomes \u00XX. A phrase may name a
    resource whose kind came off the wire, so it is escaped, not trusted. */
 static bool put_json_text(char *buf, size_t cap, size_t *used, const char *s) {
+  if (!s) s = "";
   for (; *s; s++) {
     unsigned char c = (unsigned char)*s;
     char piece[8];

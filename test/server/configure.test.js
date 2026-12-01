@@ -158,6 +158,23 @@ test('a device resource stays local and never reaches configure', (t) => {
   }
 });
 
+test('a configure too large for the bridge is logged and not sent', (t) => {
+  // The firmware drops a frame over its 4 KB budget whole. Sending one anyway
+  // would leave the brain waiting for a `configured` that never comes, and
+  // every op refused with no reason on the body's side.
+  const resources = readResources.map((resource) => ({ ...resource, note: 'x'.repeat(3000) }));
+  registerPlugins({ 'my-servo': pluginBody({ id: 'my-servo', commands: [isPressedCommand], resources }) });
+  t.after(() => registerPlugins({}));
+  const r = rig();
+  try {
+    assert.equal(configureOf(r.sent), undefined, 'an oversized configure must not reach the wire');
+    assert.ok(r.logged.some((line) => line.includes('configure is too large for the bridge')),
+      `no size refusal in ${JSON.stringify(r.logged)}`);
+  } finally {
+    r.robot.stop();
+  }
+});
+
 test('a protocol-3 body is sent configure with its resources before any op', (t) => {
   registerPlugins({ 'my-servo': pluginBody({ id: 'my-servo', commands: [isPressedCommand], resources: RESOURCES }) });
   t.after(() => registerPlugins({}));

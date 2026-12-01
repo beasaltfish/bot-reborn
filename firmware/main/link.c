@@ -181,7 +181,10 @@ void link_start(const settings_t *s, const link_handlers_t *h) {
     .buffer_size = 4096,
     .disable_auto_reconnect = true,   /* retry_t decides when, as the phone does */
     .network_timeout_ms = 3000,
-    .task_stack = 6144,
+    /* proto_parse returns a brain_msg_t by value, and its raw configure buffer
+       is 4 KB; the event task also runs cJSON's parse. 8192 leaves room for
+       that plus the client's own frames. */
+    .task_stack = 8192,
   };
   client = esp_websocket_client_init(&cfg);
   esp_websocket_register_events(client, WEBSOCKET_EVENT_ANY, on_event, NULL);
