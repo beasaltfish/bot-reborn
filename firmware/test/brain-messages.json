@@ -24,6 +24,8 @@
   { "text": "{\"type\":\"cmd\",\"id\":7,\"op\":\"pin.write\",\"args\":{\"pin\":5,\"level\":2},\"safe\":0}", "type": null },
   { "text": "{\"type\":\"cmd\",\"id\":7,\"op\":\"pin.write\",\"args\":{\"pin\":5,\"level\":1},\"safe\":2}", "type": null },
   { "text": "{\"type\":\"cmd\",\"id\":7,\"op\":\"pwm\",\"args\":{\"pin\":5}}", "type": null },
+  { "text": "{\"type\":\"cmd\",\"id\":7,\"op\":\"i2c.read\",\"args\":{\"target\":\"env\",\"read\":8,\"address\":118}}", "type": null },
+  { "text": "{\"type\":\"cmd\",\"id\":7,\"op\":\"adc.read\",\"args\":{\"target\":\"light\",\"pin\":34}}", "type": null },
   { "text": "{\"type\":\"cmd\",\"id\":7,\"op\":\"pin.read\",\"args\":[4]}", "type": null },
   { "text": "{\"type\":\"cmd\",\"id\":7,\"op\":\"pin.read\"}", "type": null },
   { "text": "{\"type\":\"cmd\",\"id\":7,\"args\":{\"pin\":4}}", "type": null },

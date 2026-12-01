@@ -36,7 +36,7 @@ rebuild the context from the diff.
   all six `cmd` shapes the bridge will execute, and `test/protocol-bridge.test.js`
   covers `configure`/`configured` (Task 5).
 - `firmware/test/brain-messages.json` carries `configure` (a full table, an
-  empty one, and malformed documents) and one valid `cmd` per op
+  empty one, and a malformed document) and one valid `cmd` per op
   (`pin.write`, `pin.read`, `pwm`, `i2c.read`, `i2c.write`, `adc.read`) plus
   the structural negatives; `core/protocol.js` and `proto_parse` agree on all
   of them. `configured` is brain-ward, so it is pinned as a body frame in
