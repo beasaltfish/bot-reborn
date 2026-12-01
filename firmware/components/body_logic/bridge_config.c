@@ -1,3 +1,4 @@
+#include <stdio.h>
 #include <string.h>
 #include "cJSON.h"
 #include "bridge_config.h"
@@ -11,10 +12,9 @@ static const char NOT_OBJECT[] = "configure is not an object";
 static const char NOT_ARRAY[] = "resources must be an array";
 static const char NOT_RESOURCE[] = "a resource is not an object";
 static const char NO_NAME[] = "a resource has no name";
-static const char NAME_TOO_LONG[] = "a resource name is too long";
+static const char NAME_TOO_LONG[] = "a resource name is at most 23 characters";
 static const char DUPLICATE_NAME[] = "two resources have the same name";
-static const char UNKNOWN_KIND[] =
-  "resource is not a gpio pin, an i2c device or an adc input";
+static const char UNKNOWN_KIND[] = "a resource has no kind";
 static const char GPIO_MISSING[] = "a gpio resource has no gpio number";
 static const char GPIO_RANGE[] = "a gpio number must be 0..48";
 static const char BAD_DIRECTION[] = "a gpio resource is not an input or an output";
@@ -31,6 +31,19 @@ static const char PIN_CLAIMED[] = "two resources use the same gpio";
 static const char TOO_MANY_PINS[] = "the table has too many pins";
 static const char TOO_MANY_I2C[] = "the table has too many i2c devices";
 static const char TOO_MANY_ADC[] = "the table has too many adc inputs";
+static const char NO_OUT[] = "no table to fill";
+
+/* One sentence names the kind that was refused. The buffer is static, so a
+   later parse overwrites it; the firmware parses a configure one at a time. */
+static char unknown_kind_sentence[64];
+
+static const char *unknown_kind(const cJSON *kind) {
+  if (!cJSON_IsString(kind) || kind->valuestring[0] == '\0') return UNKNOWN_KIND;
+  snprintf(unknown_kind_sentence, sizeof unknown_kind_sentence,
+           "unknown resource kind \"%.*s\"", BRIDGE_CONFIG_NAME_LEN,
+           kind->valuestring);
+  return unknown_kind_sentence;
+}
 
 static bool whole_value(const cJSON *item, int *value) {
   if (!cJSON_IsNumber(item)) return false;
@@ -91,8 +104,13 @@ static bool i2c_line_free(const bridge_config_t *cfg, int sda, int scl, int gpio
   return true;
 }
 
-static void copy_name(char *dst, const char *src) {
-  memcpy(dst, src, strlen(src) + 1);
+/* The caller has already refused a name longer than BRIDGE_CONFIG_NAME_LEN;
+   the copy is bounded here anyway so a later caller cannot overrun the buffer. */
+static void copy_name(char dst[BRIDGE_CONFIG_NAME_MAX], const char *src) {
+  size_t n = strlen(src);
+  if (n > BRIDGE_CONFIG_NAME_LEN) n = BRIDGE_CONFIG_NAME_LEN;
+  memcpy(dst, src, n);
+  dst[n] = '\0';
 }
 
 static bool parse_gpio(const cJSON *item, const char *name,
@@ -229,7 +247,10 @@ bool bridge_config_parse(const char *json, const bridge_pin_t *reserved,
   bool ok = false;
 
   if (error) *error = NULL;
-  if (out == NULL) return false;
+  if (out == NULL) {
+    if (error) *error = NO_OUT;
+    return false;
+  }
   memset(out, 0, sizeof *out);
   if (reserved == NULL) reserved_count = 0;
   if (json == NULL) {
@@ -256,7 +277,7 @@ bool bridge_config_parse(const char *json, const bridge_pin_t *reserved,
       goto done;
     }
     name = name_item->valuestring;
-    if (strlen(name) >= BRIDGE_CONFIG_NAME_MAX) { why = NAME_TOO_LONG; goto done; }
+    if (strlen(name) > BRIDGE_CONFIG_NAME_LEN) { why = NAME_TOO_LONG; goto done; }
     if (name_used(out, name)) { why = DUPLICATE_NAME; goto done; }
 
     kind = cJSON_GetObjectItemCaseSensitive(item, "kind");
@@ -267,7 +288,7 @@ bool bridge_config_parse(const char *json, const bridge_pin_t *reserved,
     } else if (cJSON_IsString(kind) && strcmp(kind->valuestring, "adc") == 0) {
       if (!parse_adc(item, name, reserved, reserved_count, out, &why)) goto done;
     } else {
-      why = UNKNOWN_KIND;
+      why = unknown_kind(kind);
       goto done;
     }
   }

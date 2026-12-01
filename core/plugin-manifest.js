@@ -29,6 +29,12 @@ const RESERVED_RESOURCE_NAMES = new Set(['__proto__', 'constructor', 'prototype'
 /** The gains an adc input may be configured to. */
 const ADC_ATTEN = new Set(['0db', '2.5db', '6db', '11db']);
 
+/** A resource name must fit the bridge's `char name[24]` buffer: 23 UTF-8
+ * bytes and the NUL. The firmware refuses a longer name, so the loader does
+ * too — a plugin must not install and then fail at `configure`. */
+const RESOURCE_NAME_MAX = 23;
+const utf8 = new TextEncoder();
+
 /** Device drivers the runtime can answer today. A new driver is data here. */
 export const DEVICE_DRIVERS = /** @type {const} */ (['bme280', 'hc-sr04', 'tb6612fng', 'ws2812', 'sonar-servo', 'bme280-display']);
 
@@ -63,6 +69,9 @@ export function resourcesProblem(resources) {
   for (const resource of resources) {
     if (!isObject(resource)) return 'resources must be a list of resources';
     if (!isText(resource.name)) return 'a resource has no name';
+    if (utf8.encode(resource.name).length > RESOURCE_NAME_MAX) {
+      return 'a resource name is at most 23 characters';
+    }
     if (RESERVED_RESOURCE_NAMES.has(resource.name)) {
       return `resource name "${resource.name}" is reserved`;
     }

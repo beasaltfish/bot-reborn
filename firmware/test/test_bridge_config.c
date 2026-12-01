@@ -151,10 +151,16 @@ static void refuses_bad_ranges_and_fields(void) {
           "an output resource needs a safe of 0 or 1");
   refuses("[{\"kind\":\"i2c\",\"name\":\"env\",\"sda\":1,\"address\":118}]",
           "an i2c resource needs sda and scl numbers");
+  refuses("[{\"kind\":\"i2c\",\"name\":\"env\",\"sda\":49,\"scl\":2,\"address\":118}]",
+          "a gpio number must be 0..48");
+  refuses("[{\"kind\":\"i2c\",\"name\":\"env\",\"sda\":1,\"scl\":-1,\"address\":118}]",
+          "a gpio number must be 0..48");
   refuses("[{\"kind\":\"i2c\",\"name\":\"env\",\"sda\":1,\"scl\":2,\"address\":128}]",
           "an i2c address must be 0..127");
   refuses("[{\"kind\":\"i2c\",\"name\":\"env\",\"sda\":1,\"scl\":2,\"address\":-1}]",
           "an i2c address must be 0..127");
+  refuses("[{\"kind\":\"i2c\",\"name\":\"env\",\"sda\":1,\"scl\":2,\"address\":118.5}]",
+          "an i2c resource needs an address 0..127");
   refuses("[{\"kind\":\"i2c\",\"name\":\"env\",\"sda\":1,\"scl\":2,\"address\":118,\"speed\":0}]",
           "an i2c speed must be a positive whole number");
   refuses("[{\"kind\":\"adc\",\"name\":\"light\"}]",
@@ -183,16 +189,30 @@ static void refuses_a_pin_the_board_keeps(void) {
 
 static void refuses_unknown_or_missing_kinds(void) {
   refuses("[{\"kind\":\"pwm\",\"name\":\"x\",\"gpio\":5}]",
-          "resource is not a gpio pin, an i2c device or an adc input");
-  refuses("[{\"name\":\"x\",\"gpio\":5}]",
-          "resource is not a gpio pin, an i2c device or an adc input");
+          "unknown resource kind \"pwm\"");
+  refuses("[{\"name\":\"x\",\"gpio\":5}]", "a resource has no kind");
+  refuses("[{\"kind\":5,\"name\":\"x\",\"gpio\":5}]", "a resource has no kind");
   refuses("[5]", "a resource is not an object");
   refuses("[{\"kind\":\"gpio\",\"gpio\":5,\"direction\":\"input\"}]",
           "a resource has no name");
   refuses("[{\"kind\":\"gpio\",\"name\":\"\",\"gpio\":5,\"direction\":\"input\"}]",
           "a resource has no name");
+}
+
+/* The brain and the bridge use one name limit: 23 characters, the bridge's
+   buffer less the NUL. A 24th character would load in the brain and fail here,
+   so the loader refuses it instead. */
+static void name_limit_is_23_characters(void) {
+  bridge_config_t cfg = parse_ok(
+    "[{\"kind\":\"gpio\",\"name\":\"abcdefghijklmnopqrstuvw\",\"gpio\":5,\"direction\":\"input\"}]");
+  CHECK_EQ_INT(cfg.pin_count, 1);
+  CHECK_EQ_INT(strlen(cfg.pins[0].name), 23);
   refuses("[{\"kind\":\"gpio\",\"name\":\"abcdefghijklmnopqrstuvwx\",\"gpio\":5,\"direction\":\"input\"}]",
-          "a resource name is too long");
+          "a resource name is at most 23 characters");
+  /* Twelve é are 24 bytes: the brain's limit and the bridge's buffer are both
+     byte counts, so the same name is refused on both sides. */
+  refuses("[{\"kind\":\"gpio\",\"name\":\"éééééééééééé\",\"gpio\":5,\"direction\":\"input\"}]",
+          "a resource name is at most 23 characters");
 }
 
 static void refuses_a_bad_document(void) {
@@ -202,6 +222,10 @@ static void refuses_a_bad_document(void) {
 
   CHECK(!bridge_config_parse("{\"type\":\"configure\",", NULL, 0, &cfg, &error));
   CHECK_EQ_STR(error, "configure is not valid JSON");
+  CHECK(!bridge_config_parse(NULL, NULL, 0, &cfg, &error));
+  CHECK_EQ_STR(error, "configure is not valid JSON");
+  CHECK(!bridge_config_parse("{\"resources\":[]}", NULL, 0, NULL, &error));
+  CHECK_EQ_STR(error, "no table to fill");
   CHECK(!bridge_config_parse("[]", NULL, 0, &cfg, &error));
   CHECK_EQ_STR(error, "configure is not an object");
   refuses_with("{}", NULL, 0, "resources must be an array");
@@ -268,6 +292,7 @@ int main(void) {
   refuses_bad_ranges_and_fields();
   refuses_a_pin_the_board_keeps();
   refuses_unknown_or_missing_kinds();
+  name_limit_is_23_characters();
   refuses_a_bad_document();
   refuses_a_table_that_is_too_large();
   CHECK_DONE();

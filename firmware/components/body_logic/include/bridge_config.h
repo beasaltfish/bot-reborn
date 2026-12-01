@@ -19,9 +19,12 @@
 #define BRIDGE_CONFIG_MAX_PINS 16
 #define BRIDGE_CONFIG_MAX_I2C 8
 #define BRIDGE_CONFIG_MAX_ADC 8
-/* A resource name, including the NUL. Longer names are refused, not cut: a cut
-   name would make two resources look like one. */
-#define BRIDGE_CONFIG_NAME_MAX 24
+/* A resource name is 23 UTF-8 bytes at most (23 characters in ASCII), the
+   same limit core/plugin-manifest.js holds a manifest to; longer names are
+   refused, not cut, because a cut name would make two resources look like one.
+   The buffer keeps the NUL. */
+#define BRIDGE_CONFIG_NAME_LEN 23
+#define BRIDGE_CONFIG_NAME_MAX (BRIDGE_CONFIG_NAME_LEN + 1)
 
 /* The manifest's atten strings, in ESP-IDF's adc_atten_t order. Absent is -1,
    which leaves the chip's default. */
@@ -41,7 +44,7 @@ typedef struct {
 typedef struct {
   char name[BRIDGE_CONFIG_NAME_MAX];
   int sda, scl, address;
-  int speed;      /* Hz; 0 when the manifest did not name one */
+  int speed;      /* Hz; positive when named, 0 when the manifest did not */
 } bridge_config_i2c_t;
 
 typedef struct {
@@ -63,7 +66,8 @@ typedef struct {
    are ignored). `reserved` are pins the board keeps for itself, such as the
    audio codec's. Empty and absent `resources` are a valid empty table. On any
    bad entry the table is refused whole: false, `out` left empty, and `error`
-   points at a fixed sentence (NULL on success). */
+   points at a fixed sentence, never at storage the caller frees (NULL on
+   success; an unknown kind's sentence lives in one static buffer). */
 bool bridge_config_parse(const char *json, const bridge_pin_t *reserved,
                          size_t reserved_count, bridge_config_t *out,
                          const char **error);

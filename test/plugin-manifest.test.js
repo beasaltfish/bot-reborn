@@ -269,6 +269,21 @@ test('two resources with one name are refused, whatever their kinds', () => {
   assert.match(manifestProblem(m) ?? '', /two resources are called env/);
 });
 
+test('a resource name fits the bridge name buffer: 23 bytes at most', () => {
+  /** @param {string} name */
+  const named = (name) => ({
+    ...env(),
+    resources: [...env().resources, { kind: 'gpio', name, gpio: 6, direction: 'input' }],
+  });
+  assert.equal(manifestProblem(named('n'.repeat(23))), null);
+  assert.match(manifestProblem(named('n'.repeat(24))) ?? '',
+    /a resource name is at most 23 characters/);
+  // Twelve é are twelve characters but 24 UTF-8 bytes: the bridge's buffer
+  // cannot hold them, so the loader refuses them before install.
+  assert.match(manifestProblem(named('é'.repeat(12))) ?? '',
+    /a resource name is at most 23 characters/);
+});
+
 test('a resource kind this stage does not know is refused by name', () => {
   const m = { ...env(), resources: [{ name: 'bus', kind: 'spi', sda: 8, scl: 9 }] };
   assert.match(manifestProblem(m) ?? '', /resource "bus" is not a gpio pin, an i2c device or an adc input/);
