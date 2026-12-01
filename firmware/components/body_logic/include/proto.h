@@ -11,6 +11,8 @@
 #define PROTO_BRIDGE_VERSION 3
 #define PROTO_MAX_MOVE_MS 1000
 #define PROTO_MAX_GPIO 48
+/* The longest `pwm` pulse: one 50 Hz period (core/protocol.js MAX_PULSE_US). */
+#define PROTO_MAX_PULSE_US 20000
 
 typedef enum { DRIVE_STOP, DRIVE_FORWARD, DRIVE_BACKWARD } drive_t;
 typedef enum { STEER_STRAIGHT, STEER_LEFT, STEER_RIGHT } steer_t;
@@ -22,9 +24,9 @@ typedef struct {
   msg_type_t type;
   drive_t drive; steer_t steer; int ms;   /* MSG_MOVE */
   int cmd_id;                             /* MSG_CMD: 1..255 */
-  int cmd_pin;                            /* MSG_CMD: the resource's gpio number */
+  int cmd_pin;                            /* MSG_CMD pin.write/pin.read/pwm: 0..48 */
   int cmd_level;                          /* MSG_CMD pin.write: 0 or 1 */
-  int cmd_safe;                           /* MSG_CMD pin.write: the output's safe */
+  int cmd_safe;                           /* MSG_CMD pin.write/pwm: the output's safe, 0 or 1 */
   bool cmd_write;                         /* MSG_CMD: pin.write vs pin.read */
   char cmd_op[24];                        /* MSG_CMD: the op name, cut short */
   char text[24];                          /* welcome's name, reject's reason, state's state; cut short */

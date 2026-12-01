@@ -71,7 +71,7 @@ test('an i2c/adc op that names an address or a pin is refused', () => {
   assert.equal(at('adc.read', { target: 'light', pin: 34 }), true);
 });
 
-test('a bad id, target, read count, byte list or safe value is refused', () => {
+test('a bad id, pin, level, target, read count, byte list or safe value is refused', () => {
   /** @param {string} op @param {object} args @param {object} [extra] */
   const cmd = (op, args, extra = {}) => refused({ type: 'cmd', id: 1, op, args, timeoutMs: 100, ...extra }, 'brain');
   assert.equal(refused({ type: 'cmd', id: 0, op: 'pin.read', args: { pin: 4 } }, 'brain'), true);

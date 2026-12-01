@@ -1,3 +1,4 @@
+#include <ctype.h>
 #include <stdio.h>
 #include <string.h>
 #include <cJSON.h>
@@ -43,11 +44,89 @@ static bool read_move(const cJSON *j, brain_msg_t *m) {
   return true;
 }
 
+/* protocol.js: Number.isInteger(v) && low <= v <= high */
+static bool whole_between(const cJSON *v, int low, int high) {
+  return cJSON_IsNumber(v) && v->valuedouble == (double)v->valueint
+    && v->valueint >= low && v->valueint <= high;
+}
+
+/* protocol.js: typeof target === 'string' && target.trim() !== '' */
+static bool names_resource(const cJSON *args) {
+  const char *target = string_of(args, "target");
+  if (!target) return false;
+  for (; *target; target++) {
+    if (!isspace((unsigned char)*target)) return true;
+  }
+  return false;
+}
+
+/* protocol.js: an i2c/adc op carries no address or pin; the resource names them. */
+static bool no_address_or_pin(const cJSON *args) {
+  return !cJSON_GetObjectItemCaseSensitive(args, "address")
+    && !cJSON_GetObjectItemCaseSensitive(args, "pin");
+}
+
+/* protocol.js isByteList: 1..64 whole bytes 0..255. */
+static bool byte_list(const cJSON *v) {
+  if (!cJSON_IsArray(v)) return false;
+  int n = cJSON_GetArraySize(v);
+  if (n < 1 || n > 64) return false;
+  const cJSON *byte;
+  cJSON_ArrayForEach(byte, v) {
+    if (!whole_between(byte, 0, 255)) return false;
+  }
+  return true;
+}
+
+/* protocol.js wireOpProblem's known shapes: pin.write/pin.read, pwm, i2c.read,
+   i2c.write, adc.read. True when the args fit, or when the name is not one of
+   them — only the bridge can refuse a name it does not know. */
+static bool known_op_args(const char *op, const cJSON *j, const cJSON *args,
+                          brain_msg_t *m) {
+  const cJSON *pin = cJSON_GetObjectItemCaseSensitive(args, "pin");
+
+  if (strcmp(op, "pin.write") == 0) {
+    const cJSON *level = cJSON_GetObjectItemCaseSensitive(args, "level");
+    const cJSON *safe = cJSON_GetObjectItemCaseSensitive(j, "safe");
+    if (!whole_between(pin, 0, PROTO_MAX_GPIO) || !whole_between(level, 0, 1)
+        || !whole_between(safe, 0, 1)) return false;
+    m->cmd_write = true;
+    m->cmd_pin = pin->valueint;
+    m->cmd_level = level->valueint;
+    m->cmd_safe = safe->valueint;
+  } else if (strcmp(op, "pin.read") == 0) {
+    if (!whole_between(pin, 0, PROTO_MAX_GPIO)) return false;
+    m->cmd_write = false;
+    m->cmd_pin = pin->valueint;
+  } else if (strcmp(op, "pwm") == 0) {
+    const cJSON *us = cJSON_GetObjectItemCaseSensitive(args, "us");
+    const cJSON *safe = cJSON_GetObjectItemCaseSensitive(j, "safe");
+    /* us is a finite number, not only a whole one: the brain's map can land
+       between two microseconds (core/io-program.js). */
+    if (!whole_between(pin, 0, PROTO_MAX_GPIO) || !cJSON_IsNumber(us)
+        || us->valuedouble < 0 || us->valuedouble > PROTO_MAX_PULSE_US
+        || !whole_between(safe, 0, 1)) return false;
+    m->cmd_pin = pin->valueint;
+    m->cmd_safe = safe->valueint;
+  } else if (strcmp(op, "i2c.read") == 0) {
+    const cJSON *read = cJSON_GetObjectItemCaseSensitive(args, "read");
+    if (!no_address_or_pin(args) || !names_resource(args)
+        || !whole_between(read, 1, 64)) return false;
+  } else if (strcmp(op, "i2c.write") == 0) {
+    const cJSON *write = cJSON_GetObjectItemCaseSensitive(args, "write");
+    if (!no_address_or_pin(args) || !names_resource(args)
+        || !byte_list(write)) return false;
+  } else if (strcmp(op, "adc.read") == 0) {
+    if (!no_address_or_pin(args) || !names_resource(args)) return false;
+  }
+  return true;
+}
+
 /* One bounded IO op from the brain (core/protocol.js: cmd). The op names a
    gpio number, not a resource name; the bridge's allowlist decides whether
-   that number is a pin it may touch. What an op's args mean is the bridge
-   app's to decide too, so the parser carries the name and the args as JSON
-   and an op it does not know still parses. */
+   that number is a pin it may touch. A name the bridge does not know still
+   parses — the bridge refuses it — but a known op with a bad shape is not a
+   message at all, the same frame core/protocol.js refuses. */
 static bool read_cmd(const cJSON *j, brain_msg_t *m) {
   const cJSON *id = cJSON_GetObjectItemCaseSensitive(j, "id");
   const char *op = string_of(j, "op");
@@ -55,6 +134,7 @@ static bool read_cmd(const cJSON *j, brain_msg_t *m) {
   if (!cJSON_IsNumber(id) || id->valuedouble != (double)id->valueint
       || id->valueint < 1 || id->valueint > 255) return false;
   if (!op || !cJSON_IsObject(args)) return false;
+  if (!known_op_args(op, j, args, m)) return false;
 
   char *raw = cJSON_PrintUnformatted(args);
   if (!raw) return false;
@@ -65,21 +145,6 @@ static bool read_cmd(const cJSON *j, brain_msg_t *m) {
 
   m->cmd_id = id->valueint;
   copy_str(m->cmd_op, sizeof m->cmd_op, op);
-  /* The pin ops' fields, for bridge_io; absent or odd values stay 0 and the
-     bridge refuses the op against its table. */
-  m->cmd_write = strcmp(op, "pin.write") == 0;
-  const cJSON *pin = cJSON_GetObjectItemCaseSensitive(args, "pin");
-  if (cJSON_IsNumber(pin) && pin->valuedouble == (double)pin->valueint) {
-    m->cmd_pin = pin->valueint;
-  }
-  const cJSON *level = cJSON_GetObjectItemCaseSensitive(args, "level");
-  if (m->cmd_write && cJSON_IsNumber(level) && level->valuedouble == (double)level->valueint) {
-    m->cmd_level = level->valueint;
-  }
-  const cJSON *safe = cJSON_GetObjectItemCaseSensitive(j, "safe");
-  if (m->cmd_write && cJSON_IsNumber(safe) && safe->valuedouble == (double)safe->valueint) {
-    m->cmd_safe = safe->valueint;
-  }
   return true;
 }
 

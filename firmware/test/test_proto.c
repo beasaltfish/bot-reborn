@@ -171,23 +171,25 @@ static void reads_a_cmd(void) {
 /* Every bridge op keeps its name and its args as JSON; the bridge app decides
    what the args mean (body plugins design §6). */
 static void reads_each_bridge_op(void) {
-  struct { int id; const char *text; const char *op; const char *raw; } cases[] = {
+  struct { int id; const char *text; const char *op; const char *raw;
+           int pin; int level; int safe; } cases[] = {
     { 1, "{\"type\":\"cmd\",\"id\":1,\"op\":\"pin.write\",\"args\":{\"pin\":5,\"level\":1},\"safe\":0,\"timeoutMs\":200}",
-      "pin.write", "{\"pin\":5,\"level\":1}" },
+      "pin.write", "{\"pin\":5,\"level\":1}", 5, 1, 0 },
     { 2, "{\"type\":\"cmd\",\"id\":2,\"op\":\"pin.read\",\"args\":{\"pin\":4},\"timeoutMs\":200}",
-      "pin.read", "{\"pin\":4}" },
+      "pin.read", "{\"pin\":4}", 4, 0, 0 },
+    /* pwm's safe is the output's, and reaches the bridge like a write's. */
     { 3, "{\"type\":\"cmd\",\"id\":3,\"op\":\"pwm\",\"args\":{\"pin\":5,\"us\":1450},\"safe\":1,\"timeoutMs\":200}",
-      "pwm", "{\"pin\":5,\"us\":1450}" },
+      "pwm", "{\"pin\":5,\"us\":1450}", 5, 0, 1 },
     { 4, "{\"type\":\"cmd\",\"id\":4,\"op\":\"i2c.read\",\"args\":{\"target\":\"env\",\"read\":8},\"timeoutMs\":400}",
-      "i2c.read", "{\"target\":\"env\",\"read\":8}" },
+      "i2c.read", "{\"target\":\"env\",\"read\":8}", 0, 0, 0 },
     { 5, "{\"type\":\"cmd\",\"id\":5,\"op\":\"i2c.write\",\"args\":{\"target\":\"env\",\"write\":[247,1,2]},\"timeoutMs\":400}",
-      "i2c.write", "{\"target\":\"env\",\"write\":[247,1,2]}" },
+      "i2c.write", "{\"target\":\"env\",\"write\":[247,1,2]}", 0, 0, 0 },
     { 6, "{\"type\":\"cmd\",\"id\":6,\"op\":\"adc.read\",\"args\":{\"target\":\"light\"},\"timeoutMs\":100}",
-      "adc.read", "{\"target\":\"light\"}" },
+      "adc.read", "{\"target\":\"light\"}", 0, 0, 0 },
     /* The wire's vocabulary is closed, but the parser only carries the name:
        the bridge refuses what it does not know, by that name. */
     { 9, "{\"type\":\"cmd\",\"id\":9,\"op\":\"device.sample\",\"args\":{\"device\":\"env\"}}",
-      "device.sample", "{\"device\":\"env\"}" },
+      "device.sample", "{\"device\":\"env\"}", 0, 0, 0 },
   };
   for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
     brain_msg_t m = proto_parse(cases[i].text, strlen(cases[i].text));
@@ -199,7 +201,59 @@ static void reads_each_bridge_op(void) {
     CHECK_EQ_INT(m.cmd_id, cases[i].id);
     CHECK_EQ_STR(m.cmd_op, cases[i].op);
     CHECK_EQ_STR(m.raw, cases[i].raw);
+    CHECK_EQ_INT(m.cmd_pin, cases[i].pin);
+    CHECK_EQ_INT(m.cmd_level, cases[i].level);
+    CHECK_EQ_INT(m.cmd_safe, cases[i].safe);
   }
+}
+
+/* protocol.js wireOpProblem refuses a malformed known op; so does the parser,
+   so a frame the brain must never send is never a message. An unknown name
+   still parses (the bridge refuses it by name). */
+static void refuses_a_malformed_known_op(void) {
+  const char *bad[] = {
+    "{\"type\":\"cmd\",\"id\":7,\"op\":\"pin.read\",\"args\":{\"pin\":49}}",
+    "{\"type\":\"cmd\",\"id\":7,\"op\":\"pin.write\",\"args\":{\"pin\":5,\"level\":2},\"safe\":0}",
+    "{\"type\":\"cmd\",\"id\":7,\"op\":\"pin.write\",\"args\":{\"pin\":5,\"level\":1},\"safe\":2}",
+    "{\"type\":\"cmd\",\"id\":7,\"op\":\"pin.write\",\"args\":{\"pin\":5}}",
+    "{\"type\":\"cmd\",\"id\":7,\"op\":\"pwm\",\"args\":{\"pin\":5},\"safe\":0}",
+    "{\"type\":\"cmd\",\"id\":7,\"op\":\"pwm\",\"args\":{\"pin\":5,\"us\":20001},\"safe\":0}",
+    "{\"type\":\"cmd\",\"id\":7,\"op\":\"pwm\",\"args\":{\"pin\":5,\"us\":-1},\"safe\":0}",
+    "{\"type\":\"cmd\",\"id\":7,\"op\":\"pwm\",\"args\":{\"pin\":5,\"us\":\"fast\"},\"safe\":0}",
+    "{\"type\":\"cmd\",\"id\":7,\"op\":\"pwm\",\"args\":{\"pin\":5,\"us\":1450}}",
+    "{\"type\":\"cmd\",\"id\":7,\"op\":\"i2c.read\",\"args\":{\"target\":\"\",\"read\":8}}",
+    "{\"type\":\"cmd\",\"id\":7,\"op\":\"i2c.read\",\"args\":{\"target\":\"  \",\"read\":8}}",
+    "{\"type\":\"cmd\",\"id\":7,\"op\":\"i2c.read\",\"args\":{\"target\":\"env\"}}",
+    "{\"type\":\"cmd\",\"id\":7,\"op\":\"i2c.read\",\"args\":{\"target\":\"env\",\"read\":0}}",
+    "{\"type\":\"cmd\",\"id\":7,\"op\":\"i2c.read\",\"args\":{\"target\":\"env\",\"read\":65}}",
+    "{\"type\":\"cmd\",\"id\":7,\"op\":\"i2c.read\",\"args\":{\"target\":\"env\",\"read\":2.5}}",
+    "{\"type\":\"cmd\",\"id\":7,\"op\":\"i2c.read\",\"args\":{\"target\":\"env\",\"read\":8,\"address\":118}}",
+    "{\"type\":\"cmd\",\"id\":7,\"op\":\"i2c.write\",\"args\":{\"target\":\"env\"}}",
+    "{\"type\":\"cmd\",\"id\":7,\"op\":\"i2c.write\",\"args\":{\"target\":\"env\",\"write\":[]}}",
+    "{\"type\":\"cmd\",\"id\":7,\"op\":\"i2c.write\",\"args\":{\"target\":\"env\",\"write\":[256]}}",
+    "{\"type\":\"cmd\",\"id\":7,\"op\":\"i2c.write\",\"args\":{\"target\":\"env\",\"write\":[\"1\"]}}",
+    "{\"type\":\"cmd\",\"id\":7,\"op\":\"i2c.write\",\"args\":{\"target\":\"env\",\"write\":[1],\"pin\":5}}",
+    "{\"type\":\"cmd\",\"id\":7,\"op\":\"adc.read\",\"args\":{\"target\":\"\\t\"}}",
+    "{\"type\":\"cmd\",\"id\":7,\"op\":\"adc.read\",\"args\":{\"target\":\"light\",\"pin\":34}}",
+  };
+  for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+    CHECK_EQ_INT(proto_parse(bad[i], strlen(bad[i])).type, MSG_NONE);
+  }
+
+  /* 65 bytes is one over the bound (core/protocol.js isByteList). */
+  char big[256];
+  size_t used = (size_t)snprintf(big, sizeof big,
+    "{\"type\":\"cmd\",\"id\":7,\"op\":\"i2c.write\",\"args\":{\"target\":\"env\",\"write\":[");
+  for (int i = 0; i < 65; i++) {
+    used += (size_t)snprintf(big + used, sizeof big - used, i ? ",0" : "0");
+  }
+  snprintf(big + used, sizeof big - used, "]}}");
+  CHECK_EQ_INT(proto_parse(big, strlen(big)).type, MSG_NONE);
+
+  /* us is a finite number, not only a whole one: core/io-program.js's map can
+     land between two microseconds, and core/protocol.js accepts that. */
+  const char *fractional = "{\"type\":\"cmd\",\"id\":7,\"op\":\"pwm\",\"args\":{\"pin\":5,\"us\":1450.5},\"safe\":0}";
+  CHECK_EQ_INT(proto_parse(fractional, strlen(fractional)).type, MSG_CMD);
 }
 
 /* `configure` is kept whole: the bridge app's resource table parses the JSON
@@ -300,6 +354,7 @@ static void the_screen_hello_carries_the_panel_size(void) {
 int main(void) {
   reads_a_cmd();
   reads_each_bridge_op();
+  refuses_a_malformed_known_op();
   keeps_a_configure_whole();
   refuses_a_configure_over_511_bytes();
   writes_a_result();
