@@ -41,6 +41,19 @@ rebuild the context from the diff.
   folder, cached per directory; a missing set logs one line and leaves the
   screen blank without falling back to the built-in dog. The admin's Display
   section shows the effective source read-only.
+- A plugin body's examples reach the page and are offered on its card. A saved
+  body's manifest keeps its examples as `tools.examples`; the loader turns them
+  into the body's `actions`, and `/api/bodies` sends them as `examples`
+  (`server/admin-api.js`). The Body tab's plugin card then offers **Add its
+  examples**, asks the same question a module does, and writes the same
+  `adoptModule` patch: the character's body follows the plugin and its own
+  actions are merged with the confirmed examples, the rest named and dropped. A
+  card's control strip sits beside the radio's label, so the radio is named by
+  the body alone, and a plugin with no examples has no button. Because the body
+  is written too, a connected board whose resource table changes is refused with
+  `body changed; re-pair` (`server/robot.js`). As with a module install, the
+  body must be re-paired where relevant. On a real board a plugin body is
+  still refused with `bridge` until the bridge app exists (item 1).
 - Stage 3a's brain and simulator work is done. A manifest may declare `i2c` and
   `adc` resources (Task 1); `core/drivers/` is a closed decoder registry whose
   first driver is `bme280`, two reads or three with the humidity calibration
@@ -147,8 +160,9 @@ WS2812 channel and the `device.*` drivers:
 
 - [ ] Rename the voice-only body id `none` to `voice`, keeping `none` as a
       read-only alias and normalising old files in `bodyOf`.
-- [ ] Saved-body examples still do not travel from `body.json` to
-      `/api/bodies`; a saved body's examples are not offered for adoption.
+- [x] Saved-body examples travel from `body.json` to `/api/bodies`, and the
+      Body tab offers them on the plugin's card through the module flow (see
+      "Working today").
 - [ ] Browser/visual acceptance of the Body tab, the read-only Simulation view
       and the board-less circuits. `playwright-cli` is not installed and no
       desktop browser is attached to this session; the behaviour is covered by

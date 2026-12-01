@@ -120,7 +120,7 @@ const LED_BODY = {
  * with the call log, so the order the page asks in can be checked. The board
  * does not exist before the install, as in a brain that just started.
  */
-const moduleFetch = ({ installError, refreshFails = false, examples, rows, initiallyInstalled = false }: {
+const moduleFetch = ({ installError, refreshFails = false, examples, rows, initiallyInstalled = false, bodyExamples }: {
   installError?: string;
   /** The install wrote the body, but `/api/bodies` cannot be read back. */
   refreshFails?: boolean;
@@ -130,6 +130,8 @@ const moduleFetch = ({ installError, refreshFails = false, examples, rows, initi
   rows?: unknown[];
   /** A brain where the body was installed before this page was opened. */
   initiallyInstalled?: boolean;
+  /** Examples on the `/api/bodies` row, for a body that is also a plugin. */
+  bodyExamples?: BodyAction[];
 } = {}) => {
   const calls: string[] = [];
   let installed = initiallyInstalled;
@@ -146,7 +148,7 @@ const moduleFetch = ({ installError, refreshFails = false, examples, rows, initi
     }
     if (path === '/api/bodies') {
       if (!installed) return answer(true, []);
-      return refreshFails ? answer(false, {}) : answer(true, [LED_BODY]);
+      return refreshFails ? answer(false, {}) : answer(true, [{ ...LED_BODY, ...(bodyExamples ? { examples: bodyExamples } : {}) }]);
     }
     return answer(false, {});
   }));
@@ -166,7 +168,7 @@ describe('BodyTab', () => {
     expect(screen.getAllByRole('radio')).toHaveLength(4);
     const pet = screen.getByRole('radio', { name: /pet on a screen/i });
     expect(pet).toBeChecked();
-    const card = within(pet.closest('label') as HTMLElement);
+    const card = within(pet.closest('.body-card') as HTMLElement);
     expect(card.getByText(/hears you · speaks · shows/)).toBeVisible();
   });
 
@@ -205,7 +207,7 @@ describe('BodyTab', () => {
     renderTab(detail('none'));
     const voice = screen.getByRole('radio', { name: /voice only/i });
     expect(voice).toBeChecked();
-    const card = within(voice.closest('label') as HTMLElement);
+    const card = within(voice.closest('.body-card') as HTMLElement);
     expect(card.getByText(/ESP32-S3 board · microphone · speaker amp/)).toBeVisible();
   });
 
@@ -340,7 +342,7 @@ describe('BodyTab', () => {
     expect(await screen.findByText('Servo')).toBeVisible();
     expect(screen.getAllByRole('radio')).toHaveLength(5);
     const radio = screen.getByRole('radio', { name: /servo/i });
-    const card = within(radio.closest('label') as HTMLElement);
+    const card = within(radio.closest('.body-card') as HTMLElement);
     // A manifest that names no hardware is the voice-only shape, shown as the
     // abilities it gives rather than as a category.
     expect(card.getByText(/hears you · speaks/i)).toBeVisible();
@@ -365,7 +367,7 @@ describe('BodyTab', () => {
     fetchMock({ '/api/bodies': [screenPlugin] });
     renderTab(detail());
     const radio = await screen.findByRole('radio', { name: /screen plugin/i });
-    const card = within(radio.closest('label') as HTMLElement);
+    const card = within(radio.closest('.body-card') as HTMLElement);
     expect(card.getByText(/hears you · speaks · shows/)).toBeVisible();
     expect(card.queryByText(/voice only/i)).toBeNull();
     expect(card.getByText(/ESP32-S3 board · SPI colour screen/)).toBeVisible();
@@ -444,7 +446,7 @@ describe('BodyTab', () => {
     fetchMock({ '/api/bodies': [row] });
     renderTab(detail());
     const radio = await screen.findByRole('radio', { name: /bare way/i });
-    const card = within(radio.closest('label') as HTMLElement);
+    const card = within(radio.closest('.body-card') as HTMLElement);
     expect(card.getByText('nothing')).toBeVisible();
   });
 
@@ -454,6 +456,145 @@ describe('BodyTab', () => {
     renderTab(detail('none'), update);
     await userEvent.click(await screen.findByRole('radio', { name: /servo/i }));
     expect(update).toHaveBeenCalledWith({ config: { body: { id: 'my-servo', template: 'my-servo' } } });
+  });
+
+  /** A plugin that brings example actions, as `/api/bodies` sends it. */
+  const servoExamples = () => [{
+    name: 'point_at', label: { en: 'Point', zh: '指' }, say: 'Point at something.', run: [{ command: 'point' }],
+  }];
+
+  /** The card a body's radio lives in, looked up fresh after every render. */
+  const cardOf = (name: string) => within(
+    screen.getByRole('radio', { name }).closest('.body-card') as HTMLElement,
+  );
+
+  it('offers a plugin body\'s examples without picking that body', async () => {
+    fetchMock({ '/api/bodies': [{ ...SERVO, examples: servoExamples() }] });
+    const update = vi.fn();
+    renderTab(detail(), update);
+    const radio = await screen.findByRole('radio', { name: 'Servo' });
+    await userEvent.click(cardOf('Servo').getByRole('button', { name: /add its examples/i }));
+    // The card's controls sit beside its label: a click on the button must not
+    // switch the body, and the examples are still a question, not a write.
+    expect(radio).not.toBeChecked();
+    expect(screen.getByRole('radio', { name: 'Pet on a screen' })).toBeChecked();
+    expect(update).not.toHaveBeenCalled();
+    // One example reads as one: the plural table copy would say "actions".
+    expect(cardOf('Servo').getByRole('button', { name: 'Add 1 example action' })).toBeVisible();
+  });
+
+  it('closes a plugin question on cancel without switching the body', async () => {
+    fetchMock({ '/api/bodies': [{ ...SERVO, examples: servoExamples() }] });
+    const update = vi.fn();
+    renderTab(detail(), update);
+    await screen.findByRole('radio', { name: 'Servo' });
+    await userEvent.click(cardOf('Servo').getByRole('button', { name: /add its examples/i }));
+    await userEvent.click(cardOf('Servo').getByRole('button', { name: 'Cancel' }));
+    // Cancel promises no change: no PATCH, the pet is still the body, and the
+    // question is gone while the card can still ask again.
+    expect(update).not.toHaveBeenCalled();
+    expect(screen.getByRole('radio', { name: 'Pet on a screen' })).toBeChecked();
+    expect(screen.queryByRole('button', { name: /add 1 example action/i })).toBeNull();
+    expect(cardOf('Servo').getByRole('button', { name: /add its examples/i })).toBeVisible();
+  });
+
+  it('does not pick the body when a card\'s control strip is clicked', async () => {
+    fetchMock({ '/api/bodies': [{ ...SERVO, examples: servoExamples() }] });
+    const update = vi.fn();
+    renderTab(detail(), update);
+    const radio = await screen.findByRole('radio', { name: 'Servo' });
+    // The strip's padding is not a control; a near-miss on it must not switch
+    // the body.
+    await userEvent.click(radio.closest('.body-card')?.querySelector('.toggle') as HTMLElement);
+    expect(radio).not.toBeChecked();
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it('names a plugin card\'s radio by the body alone, not by its controls', async () => {
+    fetchMock({ '/api/bodies': [{ ...SERVO, examples: servoExamples() }] });
+    renderTab(detail());
+    // A label wrapping the buttons would name the radio "Servo … Add its
+    // examples": the name is the body, and the card's controls are siblings.
+    const radio = await screen.findByRole('radio', { name: 'Servo' });
+    expect(cardOf('Servo').getByRole('button', { name: /add its examples/i })).toBeVisible();
+    expect(radio).not.toHaveAccessibleName(/add its examples/i);
+  });
+
+  it('still picks a plugin body when the text of its card is clicked', async () => {
+    fetchMock({ '/api/bodies': [SERVO] });
+    const update = vi.fn();
+    renderTab(detail('none'), update);
+    await screen.findByRole('radio', { name: 'Servo' });
+    await userEvent.click(cardOf('Servo').getByText('Servo'));
+    expect(update).toHaveBeenCalledWith({ config: { body: { id: 'my-servo', template: 'my-servo' } } });
+  });
+
+  it('adopts the plugin examples the person confirmed', async () => {
+    fetchMock({ '/api/bodies': [{ ...SERVO, examples: servoExamples() }] });
+    const update = vi.fn();
+    renderTab(detail(), update);
+    await screen.findByRole('radio', { name: 'Servo' });
+    await userEvent.click(cardOf('Servo').getByRole('button', { name: /add its examples/i }));
+    await userEvent.click(cardOf('Servo').getByRole('button', { name: 'Add 1 example action' }));
+    // One write, and it is the adoption: the body follows the plugin.
+    expect(update).toHaveBeenCalledTimes(1);
+    const last = update.mock.calls.at(-1)?.[0] as Patch;
+    expect(last.config?.body?.template).toBe('my-servo');
+    expect(last.config?.body?.tools?.map((action) => action.name)).toEqual(['point_at']);
+  });
+
+  it('offers each plugin card its own examples, not another card\'s', async () => {
+    const lamp = {
+      ...SERVO,
+      id: 'my-lamp',
+      label: { en: 'Lamp', zh: '灯' },
+      examples: [
+        { name: 'lamp_on', label: { en: 'On', zh: '开' }, say: 'On.', run: [{ command: 'point' }] },
+        { name: 'lamp_off', label: { en: 'Off', zh: '关' }, say: 'Off.', run: [{ command: 'point' }] },
+      ],
+    };
+    fetchMock({ '/api/bodies': [{ ...SERVO, examples: servoExamples() }, lamp] });
+    const update = vi.fn();
+    renderTab(detail(), update);
+    await screen.findByRole('radio', { name: 'Lamp' });
+
+    await userEvent.click(cardOf('Servo').getByRole('button', { name: /add its examples/i }));
+    expect(cardOf('Servo').getByRole('button', { name: 'Add 1 example action' })).toBeVisible();
+    // The lamp has not been asked about: its card shows no question.
+    expect(cardOf('Lamp').queryByRole('button', { name: /example action/i })).toBeNull();
+
+    await userEvent.click(cardOf('Lamp').getByRole('button', { name: /add its examples/i }));
+    expect(cardOf('Lamp').getByRole('button', { name: 'Add 2 example actions' })).toBeVisible();
+    // The servo's question belonged to the servo's card, so it is gone now.
+    expect(cardOf('Servo').queryByRole('button', { name: /example action/i })).toBeNull();
+
+    await userEvent.click(cardOf('Lamp').getByRole('button', { name: 'Add 2 example actions' }));
+    const last = update.mock.calls.at(-1)?.[0] as Patch;
+    expect(last.config?.body?.template).toBe('my-lamp');
+    expect(last.config?.body?.tools?.map((action) => action.name)).toEqual(['lamp_on', 'lamp_off']);
+  });
+
+  it('drops an unanswered examples question when another body is picked', async () => {
+    fetchMock({ '/api/bodies': [{ ...SERVO, examples: servoExamples() }] });
+    const update = vi.fn();
+    renderTab(detail(), update);
+    await screen.findByRole('radio', { name: 'Servo' });
+    await userEvent.click(cardOf('Servo').getByRole('button', { name: /add its examples/i }));
+    expect(cardOf('Servo').getByRole('button', { name: /add 1 example action/i })).toBeVisible();
+    await userEvent.click(screen.getByRole('radio', { name: 'Voice only' }));
+    // The question belonged to the card that asked; it must not stay open
+    // under a body that was just switched to.
+    expect(screen.queryByRole('button', { name: /add 1 example action/i })).toBeNull();
+    expect(update).toHaveBeenCalledWith({ config: { body: { id: 'none', template: 'none' } } });
+  });
+
+  it('offers no examples button for a plugin that brings none', async () => {
+    fetchMock({ '/api/bodies': [SERVO, { ...SERVO, id: 'empty-plugin', label: { en: 'Empty', zh: '空' }, examples: [] }] });
+    renderTab(detail());
+    const plain = await screen.findByRole('radio', { name: /servo/i });
+    expect(within(plain.closest('.body-card') as HTMLElement).queryByRole('button', { name: /add its examples/i })).toBeNull();
+    const empty = screen.getByRole('radio', { name: /empty/i });
+    expect(within(empty.closest('.body-card') as HTMLElement).queryByRole('button', { name: /add its examples/i })).toBeNull();
   });
 
   it('marks the plugin body checked when the config already follows it', async () => {
@@ -668,6 +809,64 @@ describe('BodyTab', () => {
     const patch = update.mock.calls[0][0] as Patch;
     expect(patch.config?.body?.template).toBe('led-module');
     expect(patch.config?.body?.tools?.map((action) => action.name)).toEqual(['light_up', 'light_down']);
+  });
+
+  it('says one example action in the module hint, not "1 example actions"', async () => {
+    const one = LED.examples.slice(0, 1);
+    moduleFetch({ rows: [{ ...LED, installed: true, examples: one }] });
+    renderTab(detail());
+    const card = (await screen.findByText('LED module')).closest('.module-card') as HTMLElement;
+    expect(within(card).getByText('1 example action')).toBeVisible();
+    expect(within(card).queryByText(/1 example actions/i)).toBeNull();
+  });
+
+  it('asks one question for a body that is both a module and a plugin card', async () => {
+    // The module panel and `/api/bodies` both name `led-module`: one body, two
+    // cards. Whichever card asks, the confirmation is drawn once, under it.
+    moduleFetch({ initiallyInstalled: true, bodyExamples: LED.examples });
+    renderTab(detail());
+    await screen.findByRole('radio', { name: 'LED module' });
+    const moduleCard = () => within(
+      (screen.getByRole('heading', { name: 'Modules' }).closest('section') as HTMLElement),
+    ).getAllByText('LED module')[0].closest('.module-card') as HTMLElement;
+    const pluginCard = () => screen.getByRole('radio', { name: 'LED module' }).closest('.body-card') as HTMLElement;
+    expect(screen.getAllByRole('button', { name: /add its examples/i })).toHaveLength(2);
+
+    await userEvent.click(within(moduleCard()).getByRole('button', { name: /add its examples/i }));
+    expect(within(moduleCard()).getByRole('button', { name: /add 2 example actions/i })).toBeVisible();
+    expect(within(pluginCard()).queryByRole('button', { name: /add 2 example actions/i })).toBeNull();
+    expect(screen.getAllByRole('button', { name: /add 2 example actions/i })).toHaveLength(1);
+
+    // The plugin card's own button moves the question under itself instead.
+    await userEvent.click(within(pluginCard()).getByRole('button', { name: /add its examples/i }));
+    expect(within(pluginCard()).getByRole('button', { name: /add 2 example actions/i })).toBeVisible();
+    expect(within(moduleCard()).queryByRole('button', { name: /add 2 example actions/i })).toBeNull();
+    expect(screen.getAllByRole('button', { name: /^cancel$/i })).toHaveLength(1);
+  });
+
+  it('reports a plugin card\'s failed body reload outside the module panel', async () => {
+    // The page lists the body, then its registry is replaced (a reload in
+    // another tab reads the same). Asking needs a re-read, and the brain cannot
+    // give one: the sentence must still be shown, with no module panel to sit in.
+    let listed = 0;
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const path = String(input);
+      if (path === '/api/bodies') {
+        listed += 1;
+        return listed === 1
+          ? { ok: true, json: async () => [{ ...SERVO, examples: servoExamples() }] }
+          : { ok: false, json: async () => ({}) };
+      }
+      return { ok: false, json: async () => ({}) };
+    }));
+    const update = vi.fn();
+    renderTab(detail(), update);
+    await screen.findByRole('radio', { name: 'Servo' });
+    registerPlugins({});
+    await userEvent.click(cardOf('Servo').getByRole('button', { name: /add its examples/i }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(/could not reload/i);
+    expect(screen.queryByRole('heading', { name: 'Modules' })).toBeNull();
+    expect(update).not.toHaveBeenCalled();
   });
 
   it('still offers the examples after a cancel and a reload', async () => {
