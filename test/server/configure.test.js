@@ -135,6 +135,29 @@ test('configure and configured have bounded shapes, and only cross one way', () 
   assert.equal(parse(encode({ type: 'configured', ok: true }), 'brain'), null, 'a brain does not answer itself');
 });
 
+test('a device resource stays local and never reaches configure', (t) => {
+  // The bridge vocabulary is gpio/i2c/adc; a `device` entry would make the
+  // firmware refuse the whole table as an unknown kind, and the body would
+  // install but no op would ever be allowed.
+  const resources = [
+    {
+      kind: 'device', name: 'panel', driver: 'bme280-display', part: 'bme280-i2c',
+      sda: 1, scl: 2, address: 119,
+    },
+    ...readResources,
+  ];
+  registerPlugins({ 'my-servo': pluginBody({ id: 'my-servo', commands: [isPressedCommand], resources }) });
+  t.after(() => registerPlugins({}));
+  const r = rig();
+  try {
+    assert.deepEqual(configureOf(r.sent).resources, readResources);
+    assert.ok(!/** @type {any[]} */ (configureOf(r.sent).resources)
+      .some((/** @type {any} */ resource) => resource.kind === 'device'));
+  } finally {
+    r.robot.stop();
+  }
+});
+
 test('a protocol-3 body is sent configure with its resources before any op', (t) => {
   registerPlugins({ 'my-servo': pluginBody({ id: 'my-servo', commands: [isPressedCommand], resources: RESOURCES }) });
   t.after(() => registerPlugins({}));

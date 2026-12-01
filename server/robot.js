@@ -306,9 +306,11 @@ function makeExecutor(body, conn, log, animators, resourcesGuard = null) {
 
 /**
  * The `configure` a protocol-3 body is sent: what the resolved body declared,
- * minus the two fields only the brain reads — `driver` names a decoder here,
- * `part` is the simulator's wiring. Flat arrays of strings and flat resources,
- * so the bridge can walk them without allocating.
+ * minus the fields only the brain reads — `driver` names a decoder here,
+ * `part` is the simulator's wiring — and minus `device` resources, which are
+ * local to the brain: the bridge vocabulary is gpio/i2c/adc, so sending a
+ * device would refuse the whole table at pairing. Flat arrays of strings and
+ * flat resources, so the bridge can walk them without allocating.
  * @param {import('../core/bodies.js').Body} body
  */
 function configureOf(body) {
@@ -316,9 +318,9 @@ function configureOf(body) {
     type: 'configure',
     capabilities: [...body.capabilities],
     channels: [...body.channels],
-    resources: (body.resources ?? []).map(
-      ({ driver: _driver, part: _part, ...rest }) => rest,
-    ),
+    resources: (body.resources ?? [])
+      .filter((resource) => resource.kind !== 'device')
+      .map(({ driver: _driver, part: _part, ...rest }) => rest),
   };
 }
 

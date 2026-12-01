@@ -277,11 +277,86 @@ test('a resource name fits the bridge name buffer: 23 bytes at most', () => {
   });
   assert.equal(manifestProblem(named('n'.repeat(23))), null);
   assert.match(manifestProblem(named('n'.repeat(24))) ?? '',
-    /a resource name is at most 23 characters/);
+    /a resource name is at most 23 bytes/);
   // Twelve é are twelve characters but 24 UTF-8 bytes: the bridge's buffer
   // cannot hold them, so the loader refuses them before install.
   assert.match(manifestProblem(named('é'.repeat(12))) ?? '',
-    /a resource name is at most 23 characters/);
+    /a resource name is at most 23 bytes/);
+});
+
+test('a device name is not held to the bridge buffer', () => {
+  // `device` resources stay local to the brain and are filtered out of
+  // `configure`, so their names never reach the bridge's 24-byte field.
+  const m = {
+    ...env(),
+    commands: [],
+    resources: [
+      { name: 'd'.repeat(30), kind: 'device', driver: 'hc-sr04', trig: 5, echo: 6 },
+      env().resources[1],
+    ],
+  };
+  assert.equal(manifestProblem(m), null);
+});
+
+test('gpio, adc and i2c cannot claim the same pin', () => {
+  // The bridge's table refuses a pin shared across kinds; the loader must
+  // refuse it before install, or a valid plugin would fail at pairing.
+  const m = {
+    ...env(),
+    commands: [],
+    resources: [
+      { name: 'led', kind: 'gpio', gpio: 8, direction: 'input' },
+      { name: 'light', kind: 'adc', gpio: 8 },
+    ],
+  };
+  assert.match(manifestProblem(m) ?? '', /"light" shares gpio 8 with "led"/);
+
+  const bus = {
+    ...env(),
+    commands: [],
+    resources: [
+      { name: 'led', kind: 'gpio', gpio: 8, direction: 'input' },
+      { name: 'env', kind: 'i2c', sda: 8, scl: 9, address: 118 },
+    ],
+  };
+  assert.match(manifestProblem(bus) ?? '', /"env" shares gpio 8 with "led"/);
+
+  const adc = {
+    ...env(),
+    commands: [],
+    resources: [
+      { name: 'light', kind: 'adc', gpio: 9 },
+      { name: 'env', kind: 'i2c', sda: 8, scl: 9, address: 118 },
+    ],
+  };
+  assert.match(manifestProblem(adc) ?? '', /"env" shares gpio 9 with "light"/);
+
+  const twoBuses = {
+    ...env(),
+    commands: [],
+    resources: [
+      { name: 'env', kind: 'i2c', sda: 8, scl: 9, address: 118 },
+      { name: 'other', kind: 'i2c', sda: 9, scl: 10, address: 119 },
+    ],
+  };
+  assert.match(manifestProblem(twoBuses) ?? '', /"other" shares gpio 9 with "env"/);
+});
+
+test('two i2c devices may share one bus pair', () => {
+  const m = {
+    ...env(),
+    resources: [
+      env().resources[0],
+      { ...env().resources[0], name: 'env2', address: 119, driver: undefined },
+      env().resources[1],
+    ],
+  };
+  assert.equal(manifestProblem(m), null);
+});
+
+test('a gpio pin is 0..48, as the bridge table holds it', () => {
+  const m = { ...env(), commands: [], resources: [{ name: 'led', kind: 'gpio', gpio: 49, direction: 'input' }] };
+  assert.match(manifestProblem(m) ?? '', /resource "led" needs a gpio number/);
 });
 
 test('a resource kind this stage does not know is refused by name', () => {
