@@ -935,3 +935,118 @@ describe('BodyTab', () => {
     expect(screen.queryByRole('heading', { name: 'Modules' })).toBeNull();
   });
 });
+
+describe('BodyTab: save any body as a new body', () => {
+  /** The body `/api/bodies` lists once a template was saved as `my-pet`. */
+  const SAVED_PET = {
+    id: 'my-pet',
+    label: { en: 'My pet', zh: '我的宠物' },
+    commands: [],
+    resources: [],
+  };
+
+  /** A brain that lists nothing, accepts one save, and lists the saved body
+   * afterwards. `refreshFails` is a brain that wrote the body but cannot read
+   * the list back. */
+  const saveFetch = ({ refreshFails = false }: { refreshFails?: boolean } = {}) => {
+    const calls: Array<{ method: string; path: string }> = [];
+    let reads = 0;
+    let saved = false;
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = String(input);
+      const method = init?.method ?? 'GET';
+      calls.push({ method, path });
+      const answer = (ok: boolean, body: unknown) => ({ ok, json: async () => body });
+      if (path === '/api/bodies') {
+        reads += 1;
+        if (reads > 1 && refreshFails) return answer(false, {});
+        return answer(true, saved ? [SAVED_PET] : []);
+      }
+      if (path === '/api/bodies/save') {
+        saved = true;
+        return answer(true, { id: 'my-pet' });
+      }
+      return answer(false, {});
+    }));
+    return calls;
+  };
+
+  const saveAs = async (summary: RegExp, id: string) => {
+    await userEvent.click(screen.getByText(summary));
+    await userEvent.type(screen.getByLabelText(/Save as/), id);
+    await userEvent.click(screen.getByRole('button', { name: 'Save as a new body' }));
+  };
+
+  it('offers Save as a new body for a template with no pins of its own', () => {
+    renderTab(detail('pet'));
+    expect(screen.getByText(/Pins and examples of pet/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Save as a new body' })).toBeEnabled();
+  });
+
+  it('offers it for every template, not only the one with resources', () => {
+    renderTab(detail('tarot'));
+    expect(screen.getByText(/Pins and examples of tarot/)).toBeInTheDocument();
+  });
+
+  it('saves a template with its capabilities, ways, channels, display, constraints and actions', async () => {
+    saveFetch();
+    renderTab(detail('tarot'));
+    await saveAs(/Pins and examples of tarot/, 'my-tarot');
+    const call = (globalThis.fetch as any).mock.calls.find((entry: any[]) => String(entry[0]) === '/api/bodies/save');
+    const sent = JSON.parse(call[1].body);
+    // The template is the only copy of the manifest there is: what the card
+    // promised must be what the file says, or the saved body is a different one.
+    expect(sent.hardware.capabilities).toEqual(TEMPLATES.tarot.capabilities);
+    expect(sent.hardware.ways).toEqual(TEMPLATES.tarot.ways);
+    expect(sent.hardware.channels).toEqual(TEMPLATES.tarot.channels);
+    expect(sent.hardware.resources).toEqual([]);
+    expect(sent.tools.examples.map((action: any) => action.name))
+      .toEqual(TEMPLATES.tarot.actions.map((action) => action.name));
+    expect(sent.tools.triggers).toEqual(TEMPLATES.tarot.triggers);
+    expect(sent.display).toEqual(TEMPLATES.tarot.display);
+    expect(sent.constraints).toEqual(TEMPLATES.tarot.constraints);
+    // A manifest needs a parts list and a template names its bill of materials
+    // in its ways: the required gear travels, the optional wand does not.
+    expect(sent.parts).toEqual(['board', 'mic', 'amp', 'screen']);
+    expect(sent).not.toHaveProperty('template');
+  });
+
+  it('after a save refreshes the registry, then switches the character to the saved body', async () => {
+    const calls = saveFetch();
+    const update = vi.fn();
+    renderTab(detail('pet'), update);
+    await saveAs(/Pins and examples of pet/, 'my-pet');
+    await vi.waitFor(() => expect(update).toHaveBeenCalledTimes(1));
+    // The page now knows the body before the character follows it: the switch
+    // is written against the refreshed list, not a name the page has never seen.
+    expect(pluginBodies()).toHaveProperty('my-pet');
+    expect(update).toHaveBeenCalledWith({
+      config: {
+        body: {
+          id: 'my-pet', template: 'my-pet', tools: null, triggers: null, display: null, extraConstraints: null,
+        },
+      },
+    });
+    expect(screen.getByRole('status')).toHaveTextContent(/pair/i);
+    const savedAt = calls.findIndex((call) => call.method === 'POST' && call.path === '/api/bodies/save');
+    const refreshedAt = calls.findIndex((call, at) => at > savedAt && call.method === 'GET' && call.path === '/api/bodies');
+    expect(savedAt).toBeGreaterThan(-1);
+    expect(refreshedAt).toBeGreaterThan(savedAt);
+  });
+
+  it('a failed refresh writes nothing and says the page could not reload it', async () => {
+    saveFetch({ refreshFails: true });
+    const update = vi.fn();
+    renderTab(detail('pet'), update);
+    await saveAs(/Pins and examples of pet/, 'my-pet');
+    expect(await screen.findByRole('alert')).toHaveTextContent(/could not reload/i);
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it('keeps the save disabled for a body with no actions, and says why', () => {
+    renderTab(detail('none'));
+    expect(screen.getByText(/Pins and examples of none/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Save as a new body' })).toBeDisabled();
+    expect(screen.getByText(/at least one example action/i)).toBeInTheDocument();
+  });
+});

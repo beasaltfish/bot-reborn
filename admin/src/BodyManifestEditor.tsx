@@ -3,6 +3,10 @@
 // body, never over one that exists — an installed module is the repository's
 // copy of the truth, and an edit of it belongs under a new name.
 //
+// A template is a body too: with no manifest of its own, the save seeds the
+// sections from the effective body the page resolved, so a copy of the pet
+// carries the pet's abilities, actions and facts rather than a bare name.
+//
 // The save is the v2 manifest: `hardware` and `tools` sections, which is what
 // `/api/bodies/save` normalizes and writes. A field this form does not edit —
 // the constraints, the display, the behaviors, the note, or anything a later
@@ -59,9 +63,20 @@ function carried(manifest: Record<string, any>): Record<string, any> {
 }
 
 /**
- * @param {{ body: Body, manifest?: Record<string, any>, resources: Resource[], commands: any[], actions: BodyAction[], wiring?: any, parts: string[] }} props
+ * The bill of materials a body names in its ways. A saved manifest needs a
+ * non-empty `parts` list, and a template has no manifest of its own — its
+ * shopping list is the `needs` of its ways, with the optional gear (the wand)
+ * offered rather than required.
  */
-export function BodyManifestEditor({ body, manifest, resources, commands, actions, wiring, parts }: {
+function partsOf(body: Body): string[] {
+  const needs = body.ways.flatMap((way) => way.needs ?? []);
+  return [...new Set(needs.filter((need) => !need.optional).map((need) => need.part))];
+}
+
+/**
+ * @param {{ body: Body, manifest?: Record<string, any>, resources: Resource[], commands: any[], actions: BodyAction[], wiring?: any, parts: string[], onSaved?: (id: string) => void | Promise<void> }} props
+ */
+export function BodyManifestEditor({ body, manifest, resources, commands, actions, wiring, parts, onSaved }: {
   body: Body,
   /** The normalized `body.json` this body came from, when the brain sends it. */
   manifest?: Record<string, any>,
@@ -70,6 +85,9 @@ export function BodyManifestEditor({ body, manifest, resources, commands, action
   actions: BodyAction[],
   wiring?: any,
   parts: string[],
+  /** Called with the saved id once the brain accepted the body; the page uses
+   * it to register and follow the new body. */
+  onSaved?: (id: string) => void | Promise<void>,
 }) {
   const seed = body.template ?? body.id;
   const [id, setId] = useState('');
@@ -122,11 +140,16 @@ export function BodyManifestEditor({ body, manifest, resources, commands, action
     // body resolution invented must not be written back as if authored.
     const source = manifest ? carried(manifest) : {
       ...unedited(body),
-      // No manifest to merge into (an older brain): the resolved body is the
-      // only copy there is, so its hardware has to travel.
+      // No manifest to merge into (a template, an older brain, or a body
+      // registered by hand): the effective body is the only copy there is, so
+      // what its card promised has to travel. `resources` and `parts` arrive as
+      // props above; these are the sections the form does not edit.
       capabilities: body.capabilities,
       ways: body.ways,
       channels: body.channels,
+      ...(body.display !== undefined ? { display: structuredClone(body.display) } : {}),
+      ...(body.constraints !== undefined ? { constraints: structuredClone(body.constraints) } : {}),
+      ...(body.note !== undefined ? { note: structuredClone(body.note) } : {}),
       ...(body.triggers ? { triggers: body.triggers } : {}),
     };
     // A flat v1 file folds into the sections; a sectioned file keeps its own
@@ -151,7 +174,7 @@ export function BodyManifestEditor({ body, manifest, resources, commands, action
       ...source,
       id: id.trim(),
       label: { en: labelOf(body, 'en'), zh: labelOf(body, 'zh') },
-      parts: [...parts],
+      parts: parts.length > 0 ? [...parts] : partsOf(body),
       hardware,
       tools,
       ...(wiring ? { wiring: wiringFor() } : {}),
@@ -176,6 +199,14 @@ export function BodyManifestEditor({ body, manifest, resources, commands, action
         return;
       }
       setSaved(answer.id ?? written.id);
+      // The body is on the brain; telling the page is its call to make. A
+      // failure there — a list this page cannot re-read — must not turn the
+      // save that did happen into "could not save".
+      try {
+        await onSaved?.(answer.id ?? written.id);
+      } catch {
+        // The save stands; the page reports its own follow-up.
+      }
     } catch {
       setFailure(t('manifestSaveFailed'));
     } finally {
@@ -207,7 +238,11 @@ export function BodyManifestEditor({ body, manifest, resources, commands, action
           <span className="hint">{pin.direction === 'output' ? t('manifestOutput') : t('manifestInput')}</span>
         </div>
       ))}
-      <p className="hint">{t('manifestExamples').replace('{n}', String(examples.length))}</p>
+      <p className="hint">
+        {examples.length === 0
+          ? t('manifestNeedsExample')
+          : t('manifestExamples').replace('{n}', String(examples.length))}
+      </p>
       {failure && <p className="error">{failure}</p>}
       {saved && <p className="hint">{t('manifestSaved').replace('{id}', saved)}</p>}
       <button type="button" disabled={busy || examples.length === 0} onClick={save}>

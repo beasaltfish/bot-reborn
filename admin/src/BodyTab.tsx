@@ -175,6 +175,35 @@ export function BodyTab({ detail, update }: { detail: Detail; update(p: Patch): 
   };
 
   /**
+   * After the editor saves a new body: re-read `/api/bodies` and register it,
+   * then make the character follow it. The refresh comes first because the
+   * switch names an id this page has not resolved yet; a refresh that failed
+   * leaves the character where it was rather than pointing at a body the page
+   * cannot draw.
+   *
+   * Everything the old body overrode is removed in the same write: the saved
+   * file is the whole body now, so its actions, triggers and display are the
+   * template's again, and a body that was paired before must pair again.
+   */
+  const followSaved = async (id: string) => {
+    setFailure(null);
+    setPendingExamples(null);
+    const entries = await refreshBodies();
+    if (!entries) {
+      setFailure({ text: '', refresh: true });
+      return;
+    }
+    setNotice({ text: t('bodySavedPairAgain'), cleared: false });
+    update({
+      config: {
+        body: {
+          id, template: id, tools: null, triggers: null, display: null, extraConstraints: null,
+        },
+      },
+    });
+  };
+
+  /**
    * Install a module and then, in this order: re-read `/api/bodies` and
    * register it, replace the plugin cards, ask about the examples, write the
    * adoption. The refresh must come before the question: an example that calls
@@ -522,20 +551,19 @@ export function BodyTab({ detail, update }: { detail: Detail; update(p: Patch): 
           update={update}
         />
         {/* The bench half, made editable: a pin number and the examples the
-            model reads. Only for a body that carries commands — a template has
-            no pins of its own to save. */}
-        {Array.isArray(body.resources) && body.resources.length > 0 && (
-          <BodyManifestEditor
-            key={`manifest-${chosen}`}
-            body={body}
-            manifest={(body as BenchBody).manifest ?? plugins.find((p) => p.id === body.id)?.manifest}
-            resources={body.resources}
-            commands={body.commands ?? []}
-            actions={body.actions}
-            wiring={body.wiring}
-            parts={body.parts ?? []}
-          />
-        )}
+            model reads. Every effective body gets it — a template has no pins
+            of its own, but saving it writes the sections its card promised. */}
+        <BodyManifestEditor
+          key={`manifest-${chosen}`}
+          body={effective}
+          manifest={(effective as BenchBody).manifest ?? plugins.find((p) => p.id === chosen)?.manifest}
+          resources={effective.resources ?? []}
+          commands={effective.commands ?? []}
+          actions={effective.actions}
+          wiring={effective.wiring}
+          parts={effective.parts ?? []}
+          onSaved={followSaved}
+        />
       </div>
         <div className="body-side">
           <div className="body-preview" data-testid="body-preview">
