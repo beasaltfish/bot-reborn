@@ -117,7 +117,7 @@ export function createBus({ devices = {}, adc = {} } = {}) {
     for (const key of keys) {
       const value = inputs.get(key);
       if (value !== undefined) {
-        if (typeof value !== 'number' || !Number.isFinite(value)) {
+        if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
           throw new Error(`unavailable: adc input "${key}" is not a millivolt reading`);
         }
         return value;

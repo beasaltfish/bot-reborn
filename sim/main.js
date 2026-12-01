@@ -32,6 +32,7 @@ import { createBoardRuntime, bootMode } from './firmware/runtime.js';
 import { createBodyAudio } from './body.js';
 import { createBenchIo } from './bench-io.js';
 import { createBus } from './bus.js';
+import { createConfiguredResources } from './configured-resources.js';
 import { benchBodyById } from './bench-bodies.js';
 import { createBehaviorRuntime } from './behavior-runtime.js';
 import { expandCommand } from '../core/io-program.js';
@@ -131,16 +132,10 @@ let benchIo = null;
  * What the brain's last `configure` said this body owns, by resource name. The
  * bench IO reads it lazily, so a configure that arrives after the bench was
  * wired still reaches the ops that follow it.
- * @type {Record<string, { name: string, kind?: string, address?: number, gpio?: number }>}
  */
-const configuredResources = {};
+const configuredResources = createConfiguredResources();
 /** @param {unknown} resources */
-function setConfiguredResources(resources) {
-  for (const key of Object.keys(configuredResources)) delete configuredResources[key];
-  for (const resource of Array.isArray(resources) ? resources : []) {
-    if (typeof resource?.name === 'string') configuredResources[resource.name] = resource;
-  }
-}
+function setConfiguredResources(resources) { configuredResources.set(resources); }
 /** The bench body's local rules, when the active project is a body manifest. */
 /** @type {ReturnType<typeof createBehaviorRuntime> | null} */ let benchBehavior = null;
 /** @type {ReturnType<typeof setInterval> | null} */ let benchBehaviorTimer = null;
@@ -1366,6 +1361,12 @@ async function plugIn(meta = {}) {
   // resolves an i2c or adc op by that name and asks the fixture. The bench has
   // no i2c device or adc source modelled yet, so a read refuses by address
   // rather than answering zeros.
+  //
+  // NOTE (stage 3a): `core/protocol.js` still accepts only `pin.*` in a `cmd`,
+  // so a live session drops an `i2c.*`/`adc.read` op at the parser before it
+  // reaches this bench. Task 5 widens that validator; until then these hooks
+  // are exercised by the bench tests and by bench-body commands, which do not
+  // cross the wire.
   setConfiguredResources([]);
   const bus = createBus();
   benchIo = createBenchIo({
@@ -1390,7 +1391,7 @@ async function plugIn(meta = {}) {
     sampleDevice: sampleBenchDevice,
     measureDevice: measureBenchDevice,
     writeDevice: writeBenchDevice,
-    resources: configuredResources,
+    resources: configuredResources.table,
     i2cRead: (address, reg, n) => bus.i2cRead(address, reg, n),
     i2cWrite: (address, bytes) => bus.i2cWrite(address, bytes),
     adcRead: (gpio) => bus.adcRead(gpio),

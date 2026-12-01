@@ -329,9 +329,19 @@ export function commandProblem(command, resources) {
     return `timeoutMs must be ${TIMEOUT_MS.min}..${TIMEOUT_MS.max}`;
   }
 
+  // A read carries no register: the bus reads from whatever the last
+  // `i2c.write` to that device set. A read of a device this program has not
+  // written to would read a register nobody chose, and the bridge has no way
+  // to say which — so the whole program is refused, not just the read.
+  /** @type {Set<string>} */
+  const selected = new Set();
   for (const step of command.run) {
     const checked = checkStep(step, resources);
     if ('problem' in checked) return checked.problem;
+    if (step.op === 'i2c.write') selected.add(checked.resource.name);
+    if (step.op === 'i2c.read' && !selected.has(checked.resource.name)) {
+      return `i2c.read of "${checked.resource.name}" needs an i2c.write first`;
+    }
   }
 
   // `returns` is a promise about the result: the command ends on a read, and

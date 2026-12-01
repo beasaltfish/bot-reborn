@@ -61,7 +61,9 @@ function resourceNamed(hooks, name) {
 
 /**
  * One i2c op's target, as the address its resource declares. The address is
- * the resource's, never the op's: an op that carries one is refused here too.
+ * the resource's, never the op's: an `address` on the op is ignored here
+ * (`core/io-program.js` refuses such an op at the loader; this is the last
+ * line for one sent by hand).
  * @param {BenchIoHooks} hooks @param {unknown} target @param {string} op
  * @returns {number}
  */
@@ -108,7 +110,9 @@ export function createBenchIo(hooks = {}) {
   /**
    * The register each address was last told to read from. The register lives
    * on the bus, not on the `i2c.read` op, so a read with none is a read of a
-   * device nobody addressed and is refused rather than guessed at.
+   * device nobody addressed and is refused rather than guessed at. This map
+   * lives as long as this bench IO: a plug-in or a reboot builds a new one, so
+   * a stale register never survives into the next body.
    * @type {Map<number, number>}
    */
   const registers = new Map();
@@ -233,7 +237,7 @@ export function createBenchIo(hooks = {}) {
         const gpio = bounded(/** @type {number} */ (resource.gpio), `resource "${resource.name}" gpio`, 48);
         if (!hooks.adcRead) throw new Error('unavailable: no adc input on this bench');
         const millivolts = await hooks.adcRead(gpio);
-        if (typeof millivolts !== 'number' || !Number.isFinite(millivolts)) {
+        if (typeof millivolts !== 'number' || !Number.isFinite(millivolts) || millivolts < 0) {
           throw new Error(`unavailable: adc input on gpio ${gpio} did not answer millivolts`);
         }
         return millivolts;

@@ -53,6 +53,12 @@ test('an adc input nobody declared refuses', () => {
   assert.throws(() => bus.adcRead('dark'), /unavailable/);
 });
 
+test('an adc source that is not millivolts is refused', () => {
+  const bus = createBus({ adc: { light: -5, dark: NaN } });
+  assert.throws(() => bus.adcRead('light'), /unavailable/);
+  assert.throws(() => bus.adcRead('dark'), /unavailable/);
+});
+
 test('a malformed address, register, count or byte list is refused', () => {
   const bus = createBus({ devices: { 0x76: device() } });
   assert.throws(() => bus.i2cRead(0x76, -1, 1), /bad-args/);

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 
 import { createBenchIo } from '../../sim/bench-io.js';
 import { createBus } from '../../sim/bus.js';
+import { createConfiguredResources } from '../../sim/configured-resources.js';
 import { createBoardRuntime } from '../../sim/firmware/runtime.js';
 import { emptyBench } from '../../sim/bench.js';
 import { IoExecutor } from '../../server/body/executor.js';
@@ -98,6 +99,34 @@ test('disconnect releases nothing a read touched: the bus still answers', async 
   const before = await io.run({ op: 'i2c.read', args: { target: 'env', read: 2 } });
   await io.disconnect();
   assert.deepEqual(await io.run({ op: 'i2c.read', args: { target: 'env', read: 2 } }), before);
+});
+
+test('a Record resource table filled after wiring still resolves a target', async () => {
+  // The live bench hands the bench IO a Record and mutates it when `configure`
+  // arrives; the bus tests use a Map, so this is the shape that could drift.
+  const bus = createBus({ devices: { 0x76: { read: (reg) => [reg], write() {} } } });
+  const configured = createConfiguredResources();
+  const io = createBenchIo({
+    pins: {},
+    resources: configured.table,
+    i2cRead: (address, reg, n) => bus.i2cRead(address, reg, n),
+    i2cWrite: (address, bytes) => bus.i2cWrite(address, bytes),
+  });
+  // Nothing declared yet: the op has no resource to resolve.
+  await assert.rejects(io.run({ op: 'i2c.write', args: { target: 'env', write: [0x00] } }), /unavailable/);
+  // What the runtime's onConfigure path does, after the bench was built.
+  configured.set([{ name: 'env', kind: 'i2c', address: 0x76 }]);
+  await io.run({ op: 'i2c.write', args: { target: 'env', write: [0x10] } });
+  assert.deepEqual(await io.run({ op: 'i2c.read', args: { target: 'env', read: 1 } }), [0x10]);
+});
+
+test('an adc answer that is not millivolts is refused', async () => {
+  const io = createBenchIo({
+    pins: {},
+    resources: new Map([['light', { name: 'light', kind: 'adc', gpio: 3 }]]),
+    adcRead: () => -1,
+  });
+  await assert.rejects(io.run({ op: 'adc.read', args: { target: 'light' } }), /unavailable/);
 });
 
 const benchState = emptyBench();

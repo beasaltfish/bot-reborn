@@ -138,6 +138,33 @@ test('a valid i2c command expands to its target and byte count', () => {
   ]);
 });
 
+test('an i2c read needs a write to the same device first', () => {
+  const other = { kind: 'i2c', name: 'other', sda: 8, scl: 9, address: 119 };
+  /** @type {import('../core/io-program.js').Command} */
+  const bare = { name: 'env_read', timeoutMs: 400, returns: true, run: [{ op: 'i2c.read', args: { target: 'env', read: 6 } }] };
+  assert.match(commandProblem(bare, buses) ?? '', /i2c\.read of "env" needs an i2c\.write first/);
+  // A write selects the register on one device only: another target does not
+  // make the read legal.
+  const wrong = {
+    ...bare,
+    run: [
+      { op: 'i2c.write', args: { target: 'other', write: [0x00] } },
+      { op: 'i2c.read', args: { target: 'env', read: 6 } },
+    ],
+  };
+  assert.match(commandProblem(wrong, [...buses, other]) ?? '', /i2c\.read of "env" needs an i2c\.write first/);
+  // The write-then-read program is still legal, at load and after expansion.
+  const valid = {
+    ...bare,
+    run: [
+      { op: 'i2c.write', args: { target: 'env', write: [0x00] } },
+      { op: 'i2c.read', args: { target: 'env', read: 6 } },
+    ],
+  };
+  assert.equal(commandProblem(valid, buses), null);
+  assert.equal(expandCommand(valid, {}, buses).ops.length, 2);
+});
+
 test('a program ending in an i2c read reports that resource’s driver', () => {
   /** @type {import('../core/io-program.js').Command} */
   const command = {
@@ -153,7 +180,13 @@ test('a program ending in an i2c read reports that resource’s driver', () => {
 
   // A resource with no driver returns raw bytes: there is no decoder to name.
   const plain = { kind: 'i2c', name: 'plain', sda: 10, scl: 11, address: 119 };
-  const raw = { ...command, run: [{ op: 'i2c.read', args: { target: 'plain', read: 2 } }] };
+  const raw = {
+    ...command,
+    run: [
+      { op: 'i2c.write', args: { target: 'plain', write: [0x00] } },
+      { op: 'i2c.read', args: { target: 'plain', read: 2 } },
+    ],
+  };
   assert.equal(expandCommand(raw, {}, [...buses, plain]).decode, undefined);
 
   // A pin read never names a driver.
@@ -202,7 +235,10 @@ test('i2c reads and writes stay inside their byte bounds', () => {
   /** @param {unknown} read */
   const read = (read) => commandProblem(/** @type {import('../core/io-program.js').Command} */ ({
     name: 'probe', timeoutMs: 500, returns: true,
-    run: [{ op: 'i2c.read', args: { target: 'env', read } }],
+    run: [
+      { op: 'i2c.write', args: { target: 'env', write: [0x00] } },
+      { op: 'i2c.read', args: { target: 'env', read } },
+    ],
   }), buses) ?? '';
   assert.match(read(0), /i2c\.read needs a read of 1\.\.64 bytes/);
   assert.match(read(65), /i2c\.read needs a read of 1\.\.64 bytes/);
@@ -225,11 +261,16 @@ test('a substituted i2c read count is checked again after substitution', () => {
   /** @type {import('../core/io-program.js').Command} */
   const command = {
     name: 'env_read', timeoutMs: 500, returns: true,
-    run: [{ op: 'i2c.read', args: { target: 'env', read: '$count' } }],
+    run: [
+      { op: 'i2c.write', args: { target: 'env', write: [0x00] } },
+      { op: 'i2c.read', args: { target: 'env', read: '$count' } },
+    ],
   };
   assert.equal(commandProblem(command, buses), null);
-  assert.deepEqual(expandCommand(command, { count: 6 }, buses).ops,
-    [{ op: 'i2c.read', args: { target: 'env', read: 6 }, timeoutMs: 500 }]);
+  assert.deepEqual(expandCommand(command, { count: 6 }, buses).ops, [
+    { op: 'i2c.write', args: { target: 'env', write: [0x00] }, timeoutMs: 500 },
+    { op: 'i2c.read', args: { target: 'env', read: 6 }, timeoutMs: 500 },
+  ]);
 
   for (const count of [0, 65, 6.5, '$evil']) {
     const { ops, drop } = expandCommand(command, { count }, buses);

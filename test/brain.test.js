@@ -837,7 +837,10 @@ test('a driver that refuses the bytes is the tool result, not a dead turn', asyn
   /** @type {import('../core/io-program.js').Command} */
   const readOne = {
     name: 'read_one', timeoutMs: 300, returns: true,
-    run: [{ op: 'i2c.read', args: { target: 'env', read: 8 } }],
+    run: [
+      { op: 'i2c.write', args: { target: 'env', write: [0xf7] } },
+      { op: 'i2c.read', args: { target: 'env', read: 8 } },
+    ],
   };
   registerPlugins({
     'env-reader': pluginBody({ id: 'env-reader', commands: [readOne], resources: [env] }),
@@ -875,7 +878,9 @@ test('a returning read without a driver hands the model the read values in order
   const readRaw = {
     name: 'read_raw', timeoutMs: 300, returns: true,
     run: [
+      { op: 'i2c.write', args: { target: 'raw', write: [0x00] } },
       { op: 'i2c.read', args: { target: 'raw', read: 2 } },
+      { op: 'i2c.write', args: { target: 'raw', write: [0x02] } },
       { op: 'i2c.read', args: { target: 'raw', read: 3 } },
     ],
   };
