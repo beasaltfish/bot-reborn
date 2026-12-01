@@ -295,19 +295,24 @@ export function BodyManifestEditor({ body, manifest, resources, commands, action
   };
 
   /**
-   * Remove a row and the wires to its pins. A bench wire is the board pin on one
-   * end; a link that names a pin nothing declares any more is exactly what
-   * `wiringProblem` refuses, so the form must not leave one behind. Links whose
-   * ends are parts (or `esp:GND`) name no pin of the row and stay.
+   * Remove a row and the wires only it declared. A bench wire is the board pin
+   * on one end; a link that names a pin nothing declares any more is exactly
+   * what `wiringProblem` refuses, so the form must not leave one behind. A pin
+   * another row still declares stays wired: two i2c devices share one bus, and
+   * its two lines are the same board pins for both. Links whose ends are parts
+   * (or `esp:GND`) name no pin of the row and stay.
    */
   const remove = (row: Row) => {
-    const pins = pinsOf(row.resource);
+    const remaining = new Set<number>();
+    for (const other of rows) {
+      if (other.uid === row.uid) continue;
+      for (const pin of pinsOf(other.resource)) remaining.add(pin);
+    }
+    const orphaned = new Set([...pinsOf(row.resource)].filter((pin) => !remaining.has(pin)));
     setRows((all) => all.filter((each) => each.uid !== row.uid));
-    if (pins.size === 0) return;
-    setLinks((all) => all?.filter((link) => {
-      const ends = [wiredPin(link?.a), wiredPin(link?.b)];
-      return !ends.some((pin) => pin !== undefined && pins.has(pin));
-    }));
+    if (orphaned.size === 0) return;
+    setLinks((all) => all?.filter((link) => ![wiredPin(link?.a), wiredPin(link?.b)]
+      .some((pin) => pin !== undefined && orphaned.has(pin))));
   };
 
   /**
@@ -569,7 +574,6 @@ export function BodyManifestEditor({ body, manifest, resources, commands, action
                 type="button"
                 className="secondary"
                 aria-label={`${t('manifestRemove')} (${name})`}
-                title={t('manifestRemoveHint')}
                 onClick={() => remove({ uid, resource })}
               >
                 {t('manifestRemove')}
@@ -578,7 +582,7 @@ export function BodyManifestEditor({ body, manifest, resources, commands, action
           );
         })}
       </div>
-      <p className="hint">{t('manifestRemoveHint')}</p>
+      {links && links.length > 0 && <p className="hint">{t('manifestRemoveHint')}</p>}
       <div className="manifest-add">
         <label>
           {t('manifestNewKind')}

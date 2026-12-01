@@ -312,6 +312,32 @@ describe('typed resources', () => {
       { a: 'fan:K', b: 'esp:GND' },
     ]);
   });
+  it('keeps a shared i2c bus wired when one device is removed', async () => {
+    renderEditor({
+      resources: [
+        { kind: 'gpio', name: 'led', gpio: 5, direction: 'output', safe: 0 },
+        { kind: 'i2c', name: 'env', sda: 1, scl: 2, address: 118 },
+        { kind: 'i2c', name: 'oled', sda: 1, scl: 2, address: 60 },
+      ],
+      wiring: {
+        links: [
+          { a: 'esp:GPIO5', b: 'led:A' },
+          { a: 'esp:GPIO1', b: 'env:SDA' },
+          { a: 'esp:GPIO1', b: 'oled:SDA' },
+          { a: 'esp:GPIO2', b: 'oled:SCL' },
+        ],
+      },
+    });
+    await userEvent.click(screen.getByText(/Pins and examples of led-module/));
+    await userEvent.type(screen.getByLabelText(/Save as/), 'bench-oled');
+    await userEvent.click(screen.getByRole('button', { name: 'Remove (env)' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Save as a new body' }));
+    const body = sent();
+    expect(body.hardware.resources.map((each: any) => each.name)).toEqual(['led', 'oled']);
+    // The bus lines are still declared by `oled`, so its wires stay.
+    expect(body.wiring.links).toContainEqual({ a: 'esp:GPIO1', b: 'oled:SDA' });
+    expect(body.wiring.links).toContainEqual({ a: 'esp:GPIO2', b: 'oled:SCL' });
+  });
 });
 
 describe('a new row’s defaults', () => {
