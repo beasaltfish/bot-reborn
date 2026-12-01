@@ -219,7 +219,6 @@ test('a body whose own frames are missing still connects, draws nothing, and say
   // No animator means no source; the screen is cleared rather than borrowing
   // the builtin dog or leaving whatever the last body left up.
   await until(() => s.frames.length > 0);
-  assert.equal(s.frames.length, 1, 'a missing source sends one blank, not the builtin dog');
   assert.deepEqual([s.frames[0][0], s.frames[0][1]], [0xff, 0xd8], 'the blank is a real JPEG');
   const blank = await sharp(s.frames[0]).raw().toBuffer();
   assert.ok(blank.every((value) => value === 0), 'the blank frame is solid black');
@@ -292,16 +291,45 @@ test('switching one screen to a body with a missing source clears the old dog', 
   await new Promise((r) => setTimeout(r, 50));   // let the old robot stop
   const before = s.frames.length;
 
+  /** @param {Buffer} frame */
+  const solidBlack = async (frame) => {
+    if (frame[0] !== 0xff || frame[1] !== 0xd8) return false;
+    const raw = await sharp(frame).raw().toBuffer();
+    return raw.every((value) => value === 0);
+  };
+
   // The same character now follows a plugin whose frames are missing.
   updateConfig(a.path, (cfg) => { cfg.body = { id: 'a', template: 'ghost-dog' }; });
   const second = await body(port, a.token);
   await until(() => s.frames.length > before);
   const cleared = s.frames[before];
-  assert.deepEqual([cleared[0], cleared[1]], [0xff, 0xd8], 'the screen got a real JPEG');
-  const raw = await sharp(cleared).raw().toBuffer();
-  assert.ok(raw.every((value) => value === 0), 'the old dog was replaced by a solid blank');
+  assert.ok(await solidBlack(cleared), 'the old dog was replaced by a solid blank');
   assert.ok(!cleared.equals(red));
-  second.ws.close(); s.ws.close();
+
+  // The blank is a state, not a single frame: a tick a second later still
+  // clears a panel that missed (or was backpressured for) the first one.
+  const afterFirstBlank = s.frames.length;
+  await until(() => s.frames.length > afterFirstBlank, 3000);
+  assert.ok(await solidBlack(s.frames[afterFirstBlank]), 'a later tick sends the blank again');
+
+  // A screen that connects after the body started is covered by the next tick.
+  const late = await screen(port, a.token);
+  await until(() => late.frames.length > 0, 3000);
+  assert.ok(await solidBlack(late.frames[0]), 'a late screen gets the blank on the next tick');
+
+  // Switching back to a real source must stop the blank loop, and a blank
+  // render already in flight must not overwrite the new source's first frame.
+  second.ws.close();
+  await new Promise((r) => second.ws.once('close', r));
+  await new Promise((r) => setTimeout(r, 50));   // let the old robot stop
+  const redStart = s.frames.length;
+  updateConfig(a.path, (cfg) => { cfg.body = { id: 'a', template: 'dog-red' }; });
+  const third = await body(port, a.token);
+  await until(() => s.frames.length > redStart, 3000);
+  await new Promise((r) => setTimeout(r, 1200)); // longer than one blank tick
+  assert.ok(s.frames.slice(redStart).every((frame) => frame.equals(red)),
+    'no stale blank after the source switched back');
+  third.ws.close(); late.ws.close(); s.ws.close();
   await server.close();
 });
 

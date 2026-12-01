@@ -389,17 +389,20 @@ animation out with one line, and the rest still load.
 
 A custom frame set is author-written data, so the loader treats every name as a
 path segment: a size key must look like `320x240`, an animation name like
-`rest-lie`, and a frame like `000.jpg`. The resolved path must stay inside the
-frames directory, and only regular files are read — a symlink or a directory at
-a frame's path is not a frame. The read happens on the connection that first
-needs the source, synchronously, with a total budget of 200 files and 8 MB per
-set; a set over that is refused with one line rather than stalling the brain.
-The repository's built-in dog is trusted art loaded at boot and has a higher
-ceiling of its own.
+`rest-lie`, and a frame like `000.jpg`. The real frames root is resolved once,
+and every size directory, animation directory and frame is walked against it
+with `lstat`/`realpath`: a symlink at any component, a path outside the root,
+or anything that is not a regular file is refused. The manifest may list at most
+32 sizes. The read happens on the connection that first needs the source,
+synchronously, with a total budget of 200 directory/file lookups and 8 MB per
+set; a set over that is refused with one line rather than stalling the brain or
+logging without bound. The repository's built-in dog is trusted art loaded at
+boot and has a higher ceiling of its own.
 
 A missing custom frame set is not a crash: the body connects and answers, the
-pet animator simply never starts, the screen is cleared to a solid JPEG, and one
-line says why (`screen: no frames directory for <name> — the screen will stay
+pet animator simply never starts, the screen is kept blank with a solid JPEG
+(repeated about once a second, so a backpressured or late screen still gets it)
+and one line says why (`screen: no frames directory for <name> — the screen will stay
 blank`, the manifest loader's sentence, or `… has no animations …`). The answer
 is cached with the body's frames, so a reconnect does not repeat the line, and a
 missing source never falls back to the built-in dog. The cache is not evicted in

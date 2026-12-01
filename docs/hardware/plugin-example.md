@@ -198,11 +198,13 @@ manifest lists — a half animation would stutter, so it is left out with one lo
 line. The `<w>x<h>` directory must be one of the panel sizes in `sizes`, and the
 file names are `000.jpg`, `001.jpg`, … up to `count - 1`. Every name is a path
 segment: a size that is not `<w>x<h>`, an animation name that is not lowercase
-letters, digits and dashes, a symlinked frame, or a directory where a JPEG
-belongs is refused rather than read. The whole set is read synchronously on
-first use and capped at 200 files and 8 MB; a larger set is refused with one
-line and the screen stays blank. The brain keeps the loaded (or failed) set
-until it restarts, so restart it after changing a `frames/` directory.
+letters, digits and dashes, a symlink at any directory or frame component, or a
+directory where a JPEG belongs is refused rather than read. At most 32 sizes may
+be listed. The whole set is read synchronously on first use and capped at 200
+directory and file lookups (including frames that are missing) and 8 MB; a
+larger set is refused with one line and the screen stays blank. The brain keeps
+the loaded (or failed) set until it restarts, so restart it after changing a
+`frames/` directory.
 
 The name in `display.anims` is informational: it does not have to match the body
 id, the directory, or a filename. No custom `frames/` ships in this repository —

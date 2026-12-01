@@ -143,6 +143,23 @@ export function createBrainServer(opts) {
   /** @type {Map<string, import('./screen/source.js').FrameSource | null>} */
   const framesCache = new Map();
 
+  // While a body has no source, its screens are kept blank at a low rate: one
+  // frame a second is enough to catch a screen that was backpressured for the
+  // first one, or one that connected after the body did. The generation is the
+  // guard against a late async render overwriting a new source's first frame.
+  const BLANK_INTERVAL_MS = 1000;
+  /** @type {Map<string, NodeJS.Timeout>} */ const blankTimers = new Map();
+  /** @type {Map<string, number>} */ const screenGenerations = new Map();
+  /** @param {string} id @returns {number} */
+  const newScreenGeneration = (id) => {
+    const timer = blankTimers.get(id);
+    if (timer) clearInterval(timer);
+    blankTimers.delete(id);
+    const generation = (screenGenerations.get(id) ?? 0) + 1;
+    screenGenerations.set(id, generation);
+    return generation;
+  };
+
   const link = createLink({
     server: http,
     log,
@@ -180,6 +197,9 @@ export function createBrainServer(opts) {
       // animator's input rather than as a name, so nothing downstream has to
       // guess at a path — and no body inherits the previous one's frames.
       const body = resolveBody(c.config.body?.id ?? 'toy', c.config.body);
+      // A new connection owns the screen source from here on: any blank tick
+      // or pending render from the previous body is now stale.
+      const generation = newScreenGeneration(c.id);
       const source = framesForBody(body, {
         cache: framesCache,
         builtin: { pet: opts.petFrames, tarot: opts.tarotFrames },
@@ -197,9 +217,16 @@ export function createBrainServer(opts) {
           : {};
       // A body with no source owns a blank screen, not the last frame some
       // earlier body left on the panel. The screen link draws a solid JPEG in
-      // each connected screen's size, so switching a screen to a body whose
-      // frames are missing clears the old dog instead of keeping it.
-      if (!source) void screen.blank(c.id);
+      // each connected screen's size; repeating it once a second covers a
+      // screen that was backpressured or connected later, and the generation
+      // stops it the moment this body is replaced by a source.
+      if (!source) {
+        const tick = () => {
+          void screen.blank(c.id, () => screenGenerations.get(c.id) === generation);
+        };
+        tick();
+        blankTimers.set(c.id, setInterval(tick, BLANK_INTERVAL_MS));
+      }
       // Fresh ears per body: the VAD holds the last body's half sentence.
       const robot = startRobot(conn, {
         config: c.config,
@@ -221,6 +248,8 @@ export function createBrainServer(opts) {
       robots.set(c.id, robot);
       conn.onClose(() => {
         robot.stop();
+        // Stop the blank loop and invalidate any blank still being rendered.
+        newScreenGeneration(c.id);
         if (robots.get(c.id) === robot) robots.delete(c.id);
       });
     },
@@ -243,6 +272,8 @@ export function createBrainServer(opts) {
         resolve(/** @type {import('node:net').AddressInfo} */ (http.address()).port)));
     },
     async close() {
+      for (const timer of blankTimers.values()) clearInterval(timer);
+      blankTimers.clear();
       screen.close();
       link.close();
       await pages.close();

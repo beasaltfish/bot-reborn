@@ -4,11 +4,11 @@
 //
 // A plugin body may bring a directory in the same form. That directory is data
 // an author wrote, so every name and every path is checked here: a manifest
-// cannot climb out of its frames directory, and a symlink or a directory where
-// a JPEG should be is not a frame.
+// cannot climb out of its frames directory, no path component may be a symlink,
+// and a directory where a JPEG should be is not a frame.
 
-import { lstatSync, readFileSync } from 'node:fs';
-import { join, resolve, sep } from 'node:path';
+import { lstatSync, readFileSync, realpathSync } from 'node:fs';
+import { join, sep } from 'node:path';
 
 /**
  * One animation, rendered for every size the screen table mentions. `count` is
@@ -22,14 +22,17 @@ import { join, resolve, sep } from 'node:path';
  */
 
 /**
- * The connection-time budget for one frame set. A plugin's frames are read
- * synchronously inside the body's connection callback, so a manifest that asks
- * for thousands of files must be refused rather than stall the brain. The
- * repository's built-in dog is bigger than this and is loaded at boot with its
- * own ceiling (server/main.js); a custom source gets the plugin cap.
+ * The connection-time budget for one frame set, counted in directory and file
+ * lookups — not only the files that happened to read successfully. A manifest
+ * full of missing frames must still stop the synchronous work (and its logs) at
+ * a known bound. The repository's built-in dog is bigger than this and is
+ * loaded at boot with its own ceiling (server/main.js); a custom source gets the
+ * plugin cap. `MAX_FRAME_SIZES` keeps the manifest's own list from being a
+ * second unbounded loop.
  */
 export const MAX_FRAME_FILES = 200;
 export const MAX_FRAME_BYTES = 8 * 1024 * 1024;
+export const MAX_FRAME_SIZES = 32;
 
 /** A panel directory name: two positive integers and an `x`. */
 const SIZE = /^\d+x\d+$/;
@@ -41,24 +44,60 @@ const FRAME = /^\d{3}\.jpg$/;
 /** @param {number} i @returns {string} */
 const frameName = (i) => `${String(i).padStart(3, '0')}.jpg`;
 
+/** @param {string} root @param {string} path */
+function inside(root, path) {
+  return path.startsWith(root.endsWith(sep) ? root : `${root}${sep}`);
+}
+
 /**
- * A regular file inside `root`, or null. Symlinks are not followed and are not
- * frames: a plugin could otherwise point a frame at any file the brain can
- * read. A path that resolves outside `root` is refused the same way.
+ * A real directory inside `root`, or null. `lstat` rejects a symlink component
+ * (the size and animation directories are checked one by one), and the real
+ * path is checked again so a link that still slips through cannot point outside
+ * the frames root.
  * @param {string} root an absolute, resolved directory
- * @param {...string} parts path segments below it
- * @returns {{ path: string, size: number } | null}
+ * @param {string} path
+ * @returns {string | null}
  */
-function regularFile(root, ...parts) {
-  const path = resolve(root, ...parts);
-  const inside = root.endsWith(sep) ? root : `${root}${sep}`;
-  if (!path.startsWith(inside)) return null;
+function realDir(root, path) {
+  let stat;
   try {
-    const stat = lstatSync(path);
-    return stat.isFile() && !stat.isSymbolicLink() ? { path, size: stat.size } : null;
+    stat = lstatSync(path);
   } catch {
     return null;
   }
+  if (!stat.isDirectory() || stat.isSymbolicLink()) return null;
+  let real;
+  try {
+    real = realpathSync(path);
+  } catch {
+    return null;
+  }
+  return inside(root, real) ? real : null;
+}
+
+/**
+ * A real regular file inside `root`, or null. Symlinks are rejected even when
+ * they point inside the root: a frame is the file the author shipped, not a
+ * link to another one. A path that resolves outside `root` is refused too.
+ * @param {string} root an absolute, resolved directory
+ * @param {string} path
+ * @returns {{ path: string, size: number } | null}
+ */
+function realFile(root, path) {
+  let stat;
+  try {
+    stat = lstatSync(path);
+  } catch {
+    return null;
+  }
+  if (!stat.isFile() || stat.isSymbolicLink()) return null;
+  let real;
+  try {
+    real = realpathSync(path);
+  } catch {
+    return null;
+  }
+  return inside(root, real) ? { path: real, size: stat.size } : null;
 }
 
 /**
@@ -68,7 +107,7 @@ function regularFile(root, ...parts) {
  * @param {string} dir
  * @param {(line: string) => void} [log]
  * @param {{ maxFiles?: number, maxBytes?: number }} [budget]
- *   The file and byte ceilings for this read. Defaults are the plugin cap;
+ *   The lookup and byte ceilings for this read. Defaults are the plugin cap;
  *   server/main.js raises them for the trusted built-in set.
  * @returns {PetFrames}
  */
@@ -83,24 +122,37 @@ export function loadPetFrames(
   /** @type {PetFrames} */ const frames = new Map();
   /** @type {any} */
   let manifest;
-  const root = resolve(dir);
-  const manifestFile = regularFile(root, 'manifest.json');
-  if (!manifestFile) {
+  let root;
+  try {
+    root = realpathSync(dir);
+  } catch {
     log(`pet: no frames in ${dir} — the screen will stay blank`);
     return frames;
   }
+
+  // Every directory and file lookup spends one unit before it touches the
+  // disk, so a manifest that names thousands of missing frames is bounded in
+  // both work and log lines. The manifest itself is the first lookup.
+  let lookups = 0;
+  let bytes = 0;
   /** @param {string} reason @returns {PetFrames} */
   const refuse = (reason) => {
     log(`pet: ${dir} is over the frame budget (${reason}) — the screen will stay blank`);
     return new Map();
   };
-  let files = 1;
-  let bytes = manifestFile.size;
-  // The manifest itself is one file and part of the same budget: a giant one
-  // is refused before it is parsed, not after it has been read.
-  if (files > maxFiles || bytes > maxBytes) {
-    return refuse(`more than ${maxFiles} files or ${maxBytes} bytes`);
+  const spend = () => {
+    lookups += 1;
+    return lookups <= maxFiles;
+  };
+
+  if (!spend()) return refuse(`more than ${maxFiles} lookups`);
+  const manifestFile = realFile(root, join(root, 'manifest.json'));
+  if (!manifestFile) {
+    log(`pet: no frames in ${dir} — the screen will stay blank`);
+    return frames;
   }
+  if (manifestFile.size > maxBytes) return refuse(`more than ${maxBytes} bytes`);
+  bytes = manifestFile.size;
   try {
     manifest = JSON.parse(readFileSync(manifestFile.path, 'utf8'));
   } catch {
@@ -115,7 +167,11 @@ export function loadPetFrames(
     log('pet: frames are from before screen sizes — run npm run pet:render');
     return frames;
   }
-  /** @type {string[]} */ const sizeKeys = [];
+  if (sizes.length > MAX_FRAME_SIZES) {
+    log(`pet: ${sizes.length} sizes is more than ${MAX_FRAME_SIZES} — the frame set is refused`);
+    return frames;
+  }
+  /** @type {Set<string>} */ const sizeKeys = new Set();
   for (const size of sizes) {
     if (typeof size !== 'string' || !SIZE.test(size)) {
       // A name such as `../secret` or an absolute path is not a panel. The
@@ -124,7 +180,21 @@ export function loadPetFrames(
       log(`pet: ${String(size)} is not a screen size — the frame set is refused`);
       return frames;
     }
-    if (!sizeKeys.includes(size)) sizeKeys.push(size);
+    sizeKeys.add(size);
+  }
+
+  // The size directories are checked once, before any animation. A symlinked
+  // size is refused with the whole set: every animation would be missing one
+  // column anyway.
+  /** @type {Map<string, string>} */ const realSizes = new Map();
+  for (const size of sizeKeys) {
+    if (!spend()) return refuse(`more than ${maxFiles} lookups`);
+    const real = realDir(root, join(root, size));
+    if (!real) {
+      log(`pet: ${size} is not a directory in ${dir} — the frame set is refused`);
+      return frames;
+    }
+    realSizes.set(size, real);
   }
 
   for (const [name, anim] of Object.entries(manifest?.anims ?? {})) {
@@ -143,7 +213,17 @@ export function loadPetFrames(
     }
     /** @type {Map<string, Buffer[]>} */ const bySize = new Map();
     let complete = true;
-    for (const size of sizeKeys) {
+    for (const [size, realSize] of realSizes) {
+      if (!spend()) return refuse(`more than ${maxFiles} lookups`);
+      const realAnim = realDir(root, join(realSize, name));
+      if (!realAnim) {
+        // Half an animation would stutter every time it played; leaving it out
+        // means the animator ignores that pose and logs it once. A symlink at
+        // any component reads as missing on purpose.
+        log(`pet: ${name} is not a directory under ${size} — the animation is left out`);
+        complete = false;
+        break;
+      }
       /** @type {Buffer[]} */ const jpegs = [];
       for (let i = 0; i < count; i++) {
         const file = frameName(i);
@@ -152,17 +232,15 @@ export function loadPetFrames(
           complete = false;
           break;
         }
-        const found = regularFile(root, size, name, file);
+        if (!spend()) return refuse(`more than ${maxFiles} lookups`);
+        const found = realFile(root, join(realAnim, file));
         if (!found) {
-          // Half an animation would stutter every time it played; leaving it out
-          // means the animator ignores that pose and logs it once. A symlink or
-          // a directory at the frame's path reads as missing on purpose.
           log(`pet: ${name} is missing ${join(size, name, file)} — the animation is left out`);
           complete = false;
           break;
         }
-        if (files + 1 > maxFiles || bytes + found.size > maxBytes) {
-          return refuse(`more than ${maxFiles} files or ${maxBytes} bytes`);
+        if (bytes + found.size > maxBytes) {
+          return refuse(`more than ${maxBytes} bytes`);
         }
         let jpeg;
         try {
@@ -172,7 +250,6 @@ export function loadPetFrames(
           complete = false;
           break;
         }
-        files += 1;
         bytes += jpeg.length;
         jpegs.push(jpeg);
       }
