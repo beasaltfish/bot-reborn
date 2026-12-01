@@ -21,6 +21,7 @@ import { createPresence } from './presence.js';
 import { resolveBody } from '../core/bodies.js';
 import { loadModules } from './modules.js';
 import { BODIES_DIR } from './plugin-startup.js';
+import { framesForBody } from './screen/source.js';
 
 /**
  * @param {{
@@ -135,6 +136,12 @@ export function createBrainServer(opts) {
 
   /** The robot each connected character is running, by character id. @type {Map<string, { drawCard(): boolean, stop(): void }>} */
   const robots = new Map();
+  // One cache for the process: a plugin's frames directory is read once,
+  // however many characters follow it, and a directory that failed is not read
+  // again. The key is the directory (see screen/source.js), so two bodies can
+  // never answer for each other's frames.
+  /** @type {Map<string, import('./screen/source.js').FrameSource | null>} */
+  const framesCache = new Map();
 
   const link = createLink({
     server: http,
@@ -167,6 +174,27 @@ export function createBrainServer(opts) {
       if (who.bodyKind === 'phone') bodyKinds.set(setupId, 'phone');
       else bodyKinds.delete(setupId);
       presence.saw(c.id, setupId);
+      // The body's screen source, resolved once per connection: the built-in
+      // names draw the frames this process loaded at startup, any other name
+      // draws the plugin's own directory. It is handed to the robot as the
+      // animator's input rather than as a name, so nothing downstream has to
+      // guess at a path — and no body inherits the previous one's frames.
+      const body = resolveBody(c.config.body?.id ?? 'toy', c.config.body);
+      const source = framesForBody(body, {
+        cache: framesCache,
+        builtin: { pet: opts.petFrames, tarot: opts.tarotFrames },
+        log: (line) => log(`[${c.name}] ${line}`),
+      });
+      // A resolved source is exactly one renderer's input: tarot draws the
+      // deck, and both pet and a plugin's own frames draw through the pet
+      // animator. No source means neither, and the screen stays blank.
+      /** @type {{ petFrames?: import('./pet/frames.js').PetFrames,
+       *           tarotFrames?: import('./tarot/frames.js').TarotFrames }} */
+      const frames = source?.kind === 'tarot'
+        ? { tarotFrames: /** @type {import('./tarot/frames.js').TarotFrames} */ (source.frames) }
+        : source
+          ? { petFrames: /** @type {import('./pet/frames.js').PetFrames} */ (source.frames) }
+          : {};
       // Fresh ears per body: the VAD holds the last body's half sentence.
       const robot = startRobot(conn, {
         config: c.config,
@@ -177,8 +205,7 @@ export function createBrainServer(opts) {
         sfx: opts.sfx,
         earcons: opts.earcons,
         slackMs: opts.slackMs,
-        petFrames: opts.petFrames,
-        tarotFrames: opts.tarotFrames,
+        ...frames,
         // Frames go to whichever screens this character has right now; with
         // none, the animator still runs and show() is a no-op.
         screen: (pick) => screen.show(c.id, pick),

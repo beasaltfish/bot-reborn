@@ -396,6 +396,65 @@ test('the idle animation follows the display, and the tools only say what may be
   assert.deepEqual(shownFor({ id: 'toy', template: 'tarot', actions: [draw] }), ['back']);
 });
 
+/**
+ * One lying rest, tagged so a test can tell whose screen drew it: the first
+ * frame is `<tag>0`. One size is enough.
+ * @param {string} tag
+ */
+function taggedPetFrames(tag) {
+  const art = (/** @type {string[]} */ frames) => ({
+    bySize: new Map([['320x240', frames.map((frame) => Buffer.from(frame))]]),
+  });
+  return new Map([['rest-lie', { fps: 10, loop: true, count: 1, ...art([`${tag}0`]) }]]);
+}
+
+/** One started robot on a custom body, with the frames it was handed. */
+function customBodyRig(/** @type {string} */ tag) {
+  /** @type {string[]} */ const shown = [];
+  const config = readyConfig();
+  config.body = /** @type {any} */ ({ id: 'my-dog', template: 'pet', display: { anims: 'my-dog' } });
+  const robot = startRobot(fakeConn().conn, {
+    config, fetch: fakeFetch(), ears: fakeEars().ears, sfx: new Map(), earcons: renderEarcons(),
+    log: () => {}, slackMs: 0,
+    petFrames: taggedPetFrames(tag),
+    screen: (pick) => shown.push(String(pick('320x240'))),
+  });
+  return { robot, shown };
+}
+
+test('a body with its own frames draws them through the pet animator, not the builtin dog', () => {
+  // The source was chosen before the robot started; `anims` here is neither
+  // `pet` nor `tarot`, so only the frames it was handed can decide the animator.
+  const r = customBodyRig('custom');
+  assert.deepEqual(r.shown, ['custom0']);
+  r.robot.stop();
+});
+
+test('a custom body whose frames did not resolve still connects, with no animator', () => {
+  /** @type {string[]} */ const shown = [];
+  const config = readyConfig();
+  config.body = /** @type {any} */ ({ id: 'my-dog', template: 'pet', display: { anims: 'my-dog' } });
+  const robot = startRobot(fakeConn().conn, {
+    config, fetch: fakeFetch(), ears: fakeEars().ears, sfx: new Map(), earcons: renderEarcons(),
+    log: () => {}, slackMs: 0,
+    // No petFrames: the resolver found no directory for this body. The builtin
+    // tarot frames must not be mistaken for a pet source.
+    tarotFrames: fakeTarotFrames(),
+    screen: (pick) => shown.push(String(pick('320x240'))),
+  });
+  assert.deepEqual(shown, []);
+  assert.doesNotThrow(() => robot.stop());
+});
+
+test('two bodies with different frames each draw their own, never the other’s', () => {
+  const a = customBodyRig('a');
+  const b = customBodyRig('b');
+  assert.deepEqual(a.shown, ['a0']);
+  assert.deepEqual(b.shown, ['b0']);
+  a.robot.stop();
+  b.robot.stop();
+});
+
 /** Tarot frames whose bytes say what they are; one size is enough. */
 function fakeTarotFrames() {
   /** @type {any} */
