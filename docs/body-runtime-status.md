@@ -60,7 +60,8 @@ rebuild the context from the diff.
   travels back as it came in. A template has no manifest of its own, so its
   `parts` are derived from its ways' non-optional `needs` as simulator ids
   (`board`→`esp32`, `mic`→`inmp441`, `amp`→`max98357a`, `screen`→`ssd1306`,
-  `toy`→`toy`, `wand`→`mpu6050`; `ftdi` and `phone` have no bench part). The
+  `toy`→`toy`, `wand`→`mpu6050`; the tarot's wand is optional and so is not
+  counted; `ftdi` and `phone` have no bench part). The
   hidden `dry-run` derives none, so its Save is disabled with a reason. After a
   save the page re-reads `/api/bodies`, switches the character to the new id
   (with `template: id`, and `tools`/`triggers`/`display`/`extraConstraints`
