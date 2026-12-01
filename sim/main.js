@@ -31,6 +31,7 @@ import { faultText, adminLink, keepsFault } from './body.js';
 import { createBoardRuntime, bootMode } from './firmware/runtime.js';
 import { createBodyAudio } from './body.js';
 import { createBenchIo } from './bench-io.js';
+import { benchDevicePart, benchDeviceWrite } from './devices/device-writes.js';
 import { createLiveBus } from './live-bus.js';
 import { createConfiguredResources } from './configured-resources.js';
 import { benchBodyById } from './bench-bodies.js';
@@ -1158,25 +1159,18 @@ function measureBenchDevice(device, body = null) {
 
 /**
  * A driver's write op: a motor command or a strip frame. The device name is
- * the part id the lesson placed; an actuator with no model is a refusal.
+ * the part id the lesson placed, or the body resource that names it; an
+ * actuator with no model is a refusal. The driver's contract runs first, so a
+ * malformed payload throws `bad-args: …` and the runtime keeps what it had.
  * @param {string} device
  * @param {Record<string, unknown>} payload
  * @param {import('../core/bodies.js').Body | null} [body]
  */
 function writeBenchDevice(device, payload, body = null) {
-  const part = bench.placed.find((entry) => entry.id === device);
+  const part = benchDevicePart(bench.placed, device, body?.resources ?? []);
   if (!part) throw new Error(`no device model for ${device}`);
-  if (part.part === 'tb6612fng') {
-    runtime.motor[device] = {
-      direction: payload.direction,
-      speed: Number(payload.speed ?? 0),
-      load: payload.load,
-    };
-  } else if (part.part === 'ws2812-strip') {
-    runtime.strip[device] = { pixels: payload.pixels };
-  } else {
-    throw new Error(`no write model for ${device}`);
-  }
+  const { slot, state } = benchDeviceWrite(part, payload);
+  runtime[slot][part.id] = state;
   refreshDeviceVisuals();
 }
 
