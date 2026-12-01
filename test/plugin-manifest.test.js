@@ -379,6 +379,16 @@ test('the resource table holds at most 8 i2c devices', () => {
   assert.equal(manifestProblem({ ...m, resources: resources.slice(0, 8) }), null);
 });
 
+test('the resource table holds at most 8 adc inputs', () => {
+  /** @type {any[]} */ const resources = [];
+  for (let i = 0; i < 9; i++) {
+    resources.push({ name: `a${i}`, kind: 'adc', gpio: i });
+  }
+  const m = { ...env(), commands: [], resources };
+  assert.match(manifestProblem(m) ?? '', /the table has too many adc inputs/);
+  assert.equal(manifestProblem({ ...m, resources: resources.slice(0, 8) }), null);
+});
+
 test('a resource kind this stage does not know is refused by name', () => {
   const m = { ...env(), resources: [{ name: 'bus', kind: 'spi', sda: 8, scl: 9 }] };
   assert.match(manifestProblem(m) ?? '', /resource "bus" is not a gpio pin, an i2c device or an adc input/);

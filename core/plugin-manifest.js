@@ -37,11 +37,12 @@ const ADC_ATTEN = new Set(['0db', '2.5db', '6db', '11db']);
 const RESOURCE_NAME_MAX = 23;
 const utf8 = new TextEncoder();
 
-/** The bridge's table capacity (bridge_config.h): 16 gpio/adc pins in all, and
- * 8 i2c devices. A manifest that exceeds either would install and then make
- * the bridge refuse the whole table at pairing. */
+/** The bridge's table capacity (bridge_config.h): 16 gpio/adc pins in all,
+ * 8 i2c devices and 8 adc inputs. A manifest that exceeds either would install
+ * and then make the bridge refuse the whole table at pairing. */
 const RESOURCE_PINS_MAX = 16;
 const RESOURCE_I2C_MAX = 8;
+const RESOURCE_ADC_MAX = 8;
 
 /** Device drivers the runtime can answer today. A new driver is data here. */
 export const DEVICE_DRIVERS = /** @type {const} */ (['bme280', 'hc-sr04', 'tb6612fng', 'ws2812', 'sonar-servo', 'bme280-display']);
@@ -81,6 +82,7 @@ export function resourcesProblem(resources) {
   const pins = new Map();
   let pinCount = 0;
   let i2cCount = 0;
+  let adcCount = 0;
   /**
    * @param {number} pin
    * @param {string} name
@@ -214,6 +216,7 @@ export function resourcesProblem(resources) {
       continue;
     }
     if (resource.kind === 'adc') {
+      if (adcCount >= RESOURCE_ADC_MAX) return 'the table has too many adc inputs';
       if (pinCount >= RESOURCE_PINS_MAX) return 'the table has too many pins';
       if (!Number.isInteger(resource.gpio) || resource.gpio < 0 || resource.gpio > 48) {
         return `adc "${resource.name}" needs a gpio number`;
@@ -224,6 +227,7 @@ export function resourcesProblem(resources) {
       const shared = claim(resource.gpio, resource.name, null);
       if (shared) return shared;
       pinCount++;
+      adcCount++;
       continue;
     }
     if (resource.kind !== 'gpio') {
