@@ -101,8 +101,8 @@ Until that app exists the shipped firmware still says protocol 2 and has no
 ### 3. Stage 4: device drivers (custom frames done, 4a)
 
 The custom display source is done and is the 4a slice. What remains in stage 4
-is the WS2812 channel and the `device.*` drivers, still simulator-only in stage
-3a/3b:
+(the payload contract is the 4b half; the drivers are not written) is the
+WS2812 channel and the `device.*` drivers:
 
 - [x] Custom display source: `display.anims` names the body's own `frames/`
       directory, read in the pet format (stage 4a).
@@ -125,7 +125,7 @@ is the WS2812 channel and the `device.*` drivers, still simulator-only in stage
       wants live readings must enable a BME280 measurement; the fixture always
       has a fresh one.
 - [x] `device.write` payloads are schema-checked per driver
-      (`core/device-writes.js`, Tasks 1–2): a malformed motor/strip payload is
+      (`core/device-writes.js`): a malformed motor/strip payload is
       refused at load and by the bench before it reaches a model, and a driver
       with no contract refuses the write. A malformed payload is named, never
       clamped. A third writer costs more than one table entry: its name in

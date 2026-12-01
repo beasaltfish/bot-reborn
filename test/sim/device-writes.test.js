@@ -17,6 +17,8 @@ import { applyStep, startBench } from '../../sim/recipes.js';
 import { loadBenchBodies } from '../../sim/bench-bodies.js';
 import { createBenchIo } from '../../sim/bench-io.js';
 import { expandCommand } from '../../core/io-program.js';
+import { MAX_PIXELS } from '../../core/device-writes.js';
+import { DEVICES } from '../../sim/devices/catalog.js';
 import { benchDeviceWrite } from '../../sim/devices/device-writes.js';
 
 /** The bench a project's wiring builds, as `sim/main.js` builds it. @param {string} id */
@@ -139,6 +141,23 @@ test('the bench IO leaves the previous motor command when the next is refused', 
     /bad-args: tb6612fng speed must be a finite number 0\.\.1/,
   );
   assert.deepEqual(runtime.motor, { drv: { direction: 'reverse', speed: 0.25, load: undefined } });
+});
+
+test('a resource that declares one driver but is placed as another is refused', () => {
+  // The loader validates the resource's declared driver; the bench must speak
+  // that driver or say why it cannot, never apply the placed part's contract.
+  const light = { resources: [{ name: 'light', driver: 'tb6612fng', part: 'ws2812-strip', din: 6 }] };
+  assert.throws(
+    () => benchDeviceWrite(stripBench, freshRuntime(), 'light', { pixels: [[0, 160, 40]] }, light),
+    /^Error: unavailable: light declares driver tb6612fng but is placed as ws2812$/,
+  );
+});
+
+test('the frame limit is the length of the strip the bench models', () => {
+  const pixels = DEVICES['ws2812-strip'].properties.pixels;
+  if (pixels.kind !== 'number') assert.fail('the strip models a numeric pixel count');
+  assert.equal(MAX_PIXELS, pixels.max);
+  assert.equal(pixels.min, 1);
 });
 
 test('the shipped status-light-strip and motor-driver-basics still write', async () => {

@@ -15,8 +15,13 @@
 
 /** @typedef {(payload: Record<string, unknown>) => string | null} WriteContract */
 
-/** The most pixels one frame may name; the bench models a strip this long. */
-const MAX_PIXELS = 60;
+/**
+ * The most pixels one frame may name; the bench models a strip this long, so
+ * `DEVICES['ws2812-strip'].properties.pixels.max` in `sim/devices/catalog.js`
+ * must agree — a simulator test holds the two together (this module cannot
+ * import the bench catalogue without turning the loader inside out).
+ */
+export const MAX_PIXELS = 60;
 
 /** Whether a value is one `[r, g, b]` triple. @param {unknown} pixel */
 function isRgb(pixel) {

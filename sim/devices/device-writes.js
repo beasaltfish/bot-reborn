@@ -57,15 +57,17 @@ const WRITERS = {
 /**
  * The placed part a write names. The part id wins; otherwise the body resource
  * of that name decides through its `part`. A resource without a `part` is a
- * pin or a bus, not something to write to.
+ * pin or a bus, not something to write to. The resource comes back too: the
+ * driver it declares is the loader's, and the bench must not quietly apply a
+ * different driver's contract because that is the part it found.
  * @param {Bench} bench
  * @param {string} device
  * @param {Resource[]} resources
- * @returns {{ id: string, part: string } | undefined}
+ * @returns {{ part: { id: string, part: string }, resource?: Resource } | undefined}
  */
 function partFor(bench, device, resources) {
   const named = bench.placed.find((entry) => entry.id === device);
-  if (named) return named;
+  if (named) return { part: named };
   const resource = resources.find((entry) => entry.name === device);
   if (!resource || typeof resource.part !== 'string') return undefined;
   const candidates = bench.placed.filter((entry) => entry.part === resource.part);
@@ -73,13 +75,16 @@ function partFor(bench, device, resources) {
   // A type with no write contract is refused by `benchDeviceWrite` below, so
   // picking one of several of them changes nothing; a writable type must not
   // be picked by position.
-  if (candidates.length <= 1 || !writer) return candidates[0];
+  if (candidates.length <= 1 || !writer) {
+    const only = candidates[0];
+    return only ? { part: only, resource } : undefined;
+  }
   const gpio = resource[writer.field];
   const board = bench.placed.find((entry) => entry.part === 'esp32');
   if (Number.isInteger(gpio) && board) {
     const network = nets(bench);
     const wired = candidates.filter((entry) => network.same(`${entry.id}:${writer.pin}`, `${board.id}:GPIO${gpio}`));
-    if (wired.length === 1) return wired[0];
+    if (wired.length === 1) return { part: wired[0], resource };
   }
   throw new Error(`unavailable: ${device} names ${candidates.length} ${resource.part} parts and no ${writer.field} pin chooses one`);
 }
@@ -95,9 +100,17 @@ function partFor(bench, device, resources) {
  * @returns {{ id: string, slot: 'motor' | 'strip', state: Record<string, any> }}
  */
 export function benchDeviceWrite(bench, runtime, device, payload, body = null) {
-  const part = partFor(bench, device, body?.resources ?? []);
+  const resolved = partFor(bench, device, body?.resources ?? []);
+  const part = resolved?.part;
   const writer = part && Object.hasOwn(WRITERS, part.part) ? WRITERS[part.part] : undefined;
   if (!part || !writer) throw new Error(`no write model for ${device}`);
+  // A resource that declares one driver and is placed as another has no
+  // payload the bench could honestly store: the loader validated the declared
+  // driver (or will), so the bench speaks that driver's sentence or refuses.
+  const declared = resolved?.resource?.driver;
+  if (typeof declared === 'string' && declared !== writer.driver) {
+    throw new Error(`unavailable: ${device} declares driver ${declared} but is placed as ${writer.driver}`);
+  }
   const problem = deviceWriteProblem(writer.driver, payload);
   if (problem) throw new Error(`bad-args: ${problem}`);
   const state = writer.state(/** @type {Record<string, any>} */ (payload));

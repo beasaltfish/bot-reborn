@@ -194,8 +194,10 @@ through it is refused rather than guessed: `bme280` and `hc-sr04` only ever
 answer a read, so they have no output to write. The contract checks the fields
 it names and ignores the rest: an extra key is neither refused nor stored, so a
 payload with a stray `standby` still runs and the bench's writer keeps only its
-own fields. Nothing is clamped or rounded: a frame of 61 pixels or a speed of
-1.1 is a value the author did not mean, not one to bend into a value they did.
+own fields. A misspelt extra key is therefore the same as not writing it:
+`standbyy` is ignored exactly like `standby`. Nothing is clamped or rounded: a
+frame of 61 pixels or a speed of 1.1 is a value the author did not mean, not one
+to bend into a value they did.
 The loader checks a literal payload at load (`commandProblem`) and checks the
 payload a `$argument` produced again in `expandCommand`, which drops the whole
 call with the driver's sentence. The simulator asks the same function before it
