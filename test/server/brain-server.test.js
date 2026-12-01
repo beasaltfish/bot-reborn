@@ -206,7 +206,7 @@ test('a body whose own frames are missing still connects, draws nothing, and say
   assert.deepEqual(s.frames, [], 'a missing source drew the builtin dog');
   const said = lines.filter((line) => /no frames directory/.test(line));
   assert.equal(said.length, 1, `expected one line, got ${JSON.stringify(lines)}`);
-  assert.match(said[0], /^\[a\] .*no frames directory for a/);
+  assert.match(said[0], /^\[a\] .*no frames directory for ghost-dog/);
   b.ws.close(); s.ws.close();
   await server.close();
 });

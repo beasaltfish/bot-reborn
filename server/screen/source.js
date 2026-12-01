@@ -58,10 +58,15 @@ export function framesForBody(body, { cache = new Map(), builtin = {}, log = con
   const dir = body?.framesDir;
   // A name the loader found no directory for is still worth one line: without
   // it the screen is blank for no stated reason, and the author is left
-  // guessing whether the manifest or the folder is wrong. The key is the
-  // body's own name, kept apart from a directory path so the two cache entries
-  // cannot answer for each other.
-  const what = typeof body?.id === 'string' && body.id !== '' ? body.id : anims;
+  // guessing whether the manifest or the folder is wrong. The name is the
+  // source the author chose (`display.anims`, which is `anims` here), not the
+  // body id: `resolveBody` replaces that with the character's own id, and
+  // "no frames directory for a" names nothing the author can search for. The
+  // key is that source name, kept apart from a directory path so the two cache
+  // entries cannot answer for each other — and so two bodies following the
+  // same missing plugin share one line, while two different missing sources
+  // are each reported.
+  const what = anims || body?.template || body?.id || 'unnamed source';
   const missingKey = `no-frames:${what}`;
   if (typeof dir !== 'string' || dir === '') {
     if (!cache.has(missingKey)) {

@@ -194,6 +194,27 @@ test('a custom name with no frames directory says so once and answers null', () 
   assert.equal(logged.length, 1, 'the second ask is answered from the cache');
 });
 
+test('a missing source is named and cached by its source, not the body id', () => {
+  // After `resolveBody`, `body.id` is the character's own id: a line "for a"
+  // names nothing the author can find. The source name is this log's subject,
+  // and the shared cache keys on it, so two characters following one missing
+  // plugin share a line while two different missing sources are each reported.
+  /** @type {string[]} */ const logged = [];
+  const cache = new Map();
+  const log = (/** @type {string} */ line) => logged.push(line);
+  /** @param {string} id @param {string} anims */
+  const named = (id, anims) => ({ ...TEMPLATES.pet, id, display: { anims } });
+
+  assert.equal(framesForBody(named('a', 'ghost-dog'), { cache, log }), null);
+  assert.equal(framesForBody(named('b', 'ghost-dog'), { cache, log }), null);
+  assert.equal(logged.length, 1, 'one missing plugin is one line, whoever follows it');
+  assert.match(logged[0], /no frames directory for ghost-dog/);
+
+  assert.equal(framesForBody(named('c', 'other-dog'), { cache, log }), null);
+  assert.equal(logged.length, 2, 'a different missing source is not hidden by the first');
+  assert.match(logged[1], /no frames directory for other-dog/);
+});
+
 test('a loader that throws costs the screen, not the robot', () => {
   const body = { ...TEMPLATES.pet, id: 'my-dog', display: { anims: 'my-dog' }, framesDir: '/tmp/my-dog/frames' };
   /** @type {string[]} */ const logged = [];
