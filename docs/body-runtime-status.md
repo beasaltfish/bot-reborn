@@ -20,9 +20,9 @@ rebuild the context from the diff.
 - A `device.write` payload is checked per driver before it is stored:
   `core/device-writes.js` holds the contract for `ws2812` (1..60 `[r, g, b]`
   triples, 0..255) and `tb6612fng` (`direction`, `speed` 0..1, optional
-  `load`), the loader refuses a command through it and the bench refuses the
-  same payload, and nothing is clamped. A driver with no contract refuses the
-  write instead of defaulting it.
+  `load`); the loader refuses a write through a driver with no contract, and
+  the bench refuses the same payload before it stores anything; nothing is
+  clamped.
 - No project uses `simulation: 'sketch-*'`; the firmware drawer lists only
   `body` and `my firmware`; a circuit or a bench body has no firmware drawer.
 - The C half of protocol 3 is host-tested, and its host slice is done:
@@ -128,8 +128,10 @@ is the WS2812 channel and the `device.*` drivers, still simulator-only in stage
       (`core/device-writes.js`, Tasks 1–2): a malformed motor/strip payload is
       refused at load and by the bench before it reaches a model, and a driver
       with no contract refuses the write. A malformed payload is named, never
-      clamped. Adding a third writer is one entry in that table plus its
-      manifest driver name.
+      clamped. A third writer costs more than one table entry: its name in
+      `DEVICE_DRIVERS`, a `WRITERS` entry (`slot`/`pin`/`field`/`state`) in
+      `sim/devices/device-writes.js`, and the exact-key assertion in
+      `test/device-writes.test.js`.
 - [ ] The BME280 body has a `sample` command but no `actions`; it is a bench
       body (`adoptable: false`) and the part panel reads the device model. If a
       character should ask for a reading, the body needs a character-facing

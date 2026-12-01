@@ -65,7 +65,8 @@ Four layers; only the last two are a person's to write.
   `core/io-program.js`). One op is one wire message, never a sequence. A
   `device` op names a resource with a known driver (`bme280`, `hc-sr04`,
   `tb6612fng`, `ws2812` today): `sample` returns telemetry, `measure` triggers a
-  reading, `write` sends an actuator payload. The raw `i2c`/`adc` ops are
+  reading, `write` sends an actuator payload (see “A `device.write` payload”
+  below for the two shapes a driver accepts). The raw `i2c`/`adc` ops are
   runnable too: they name a resource, and its address, bus pins and gain live
   on the resource (see “Resources, drivers and the configure handshake”).
 - **Verbs** are the closed set of five things a body can be told to do as a
@@ -190,16 +191,19 @@ it. Two drivers can be written to today:
 
 A driver with no entry in that table has no write contract at all, so a write
 through it is refused rather than guessed: `bme280` and `hc-sr04` only ever
-answer a read, so they have no output to write. Nothing is clamped or rounded
-— a frame of 61 pixels or a speed of 1.1 is a value the author did not mean,
-not one to bend into a value they did. The loader checks a literal payload at
-load (`commandProblem`) and checks the payload a `$argument` produced again in
-`expandCommand`, which drops the whole call with the driver's sentence. The
-simulator asks the same function before it stores anything: `benchDeviceWrite`
-throws `bad-args: <sentence>`, so the bench and a hand-written manifest refuse
-the same payload for the same reason. All of this is **simulator-only**: a
-`device.*` op is refused on the bridge wire by `core/protocol.js`, and the
-stage-4 drivers that would carry these writes to hardware are not written yet.
+answer a read, so they have no output to write. The contract checks the fields
+it names and ignores the rest: an extra key is neither refused nor stored, so a
+payload with a stray `standby` still runs and the bench's writer keeps only its
+own fields. Nothing is clamped or rounded: a frame of 61 pixels or a speed of
+1.1 is a value the author did not mean, not one to bend into a value they did.
+The loader checks a literal payload at load (`commandProblem`) and checks the
+payload a `$argument` produced again in `expandCommand`, which drops the whole
+call with the driver's sentence. The simulator asks the same function before it
+stores anything: `benchDeviceWrite` throws `bad-args: <sentence>`, so the bench
+and a hand-written manifest refuse the same payload for the same reason. All of
+this is **simulator-only**: a `device.*` op is refused on the bridge wire by
+`core/protocol.js`, and the stage-4 drivers that would carry these writes to
+hardware are not written yet.
 
 A protocol-3 body is told what it owns before it is sent any op. Right after
 `hello` the brain sends one `configure`:
