@@ -37,6 +37,34 @@ test('start schedules the boot lines and opens the link', (t) => {
   h.runtime.stop();
 });
 
+test('configure installs the table before acking, and a failed install is ok:false', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  /** @type {any} */ let opts;
+  /** @type {any[]} */ const sent = [];
+  /** @type {string[]} */ const events = [];
+  let fail = false;
+  const h = harness({
+    connect: (/** @type {any} */ o) => { opts = o; return { close() {}, send: (/** @type {any} */ m) => sent.push(m), sendAudio() {} }; },
+    onConfigure: () => {
+      events.push('install');
+      if (fail) throw new Error('bad table');
+      events.push('installed');
+    },
+  });
+  h.runtime.start();
+  t.mock.timers.tick(1000);
+
+  opts.onMessage({ type: 'configure', capabilities: [], channels: [], resources: [] });
+  assert.deepEqual(events, ['install', 'installed'], 'the table must be installed before the ack');
+  assert.deepEqual(sent.at(-1), { type: 'configured', ok: true });
+
+  events.length = 0;
+  fail = true;
+  opts.onMessage({ type: 'configure', capabilities: [], channels: [], resources: [] });
+  assert.deepEqual(sent.at(-1), { type: 'configured', ok: false, error: 'bad table' });
+  h.runtime.stop();
+});
+
 test('a cmd is answered with a result on the same connection', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   /** @type {any} */ let opts;

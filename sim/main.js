@@ -31,6 +31,8 @@ import { faultText, adminLink, keepsFault } from './body.js';
 import { createBoardRuntime, bootMode } from './firmware/runtime.js';
 import { createBodyAudio } from './body.js';
 import { createBenchIo } from './bench-io.js';
+import { createLiveBus } from './live-bus.js';
+import { createConfiguredResources } from './configured-resources.js';
 import { benchBodyById } from './bench-bodies.js';
 import { createBehaviorRuntime } from './behavior-runtime.js';
 import { expandCommand } from '../core/io-program.js';
@@ -126,6 +128,14 @@ let boardRuntime = null;
 /** The bench's answer to `cmd` for the body on the link this boot. */
 /** @type {ReturnType<typeof createBenchIo> | null} */
 let benchIo = null;
+/**
+ * What the brain's last `configure` said this body owns, by resource name. The
+ * bench IO reads it lazily, so a configure that arrives after the bench was
+ * wired still reaches the ops that follow it.
+ */
+const configuredResources = createConfiguredResources();
+/** @param {unknown} resources */
+function setConfiguredResources(resources) { configuredResources.set(resources); }
 /** The bench body's local rules, when the active project is a body manifest. */
 /** @type {ReturnType<typeof createBehaviorRuntime> | null} */ let benchBehavior = null;
 /** @type {ReturnType<typeof setInterval> | null} */ let benchBehaviorTimer = null;
@@ -958,6 +968,7 @@ function stopBoard() {
   // knew about it is gone.
   releaseBenchPins();
   benchIo = null;
+  setConfiguredResources([]);
   boardRuntime?.stop();
   boardRuntime = null;
   studioRunError = null;
@@ -1177,7 +1188,12 @@ function writeBenchDevice(device, payload, body = null) {
 function startBenchBehavior(body) {
   stopBenchBehavior();
   const resources = new Map((body.resources ?? []).map((resource) => [resource.name, resource]));
+  // A bench body's i2c and adc resources resolve against the live fixture: a
+  // placed BME280 on the declared pins, and a constant for each adc input. A
+  // resource with no matching part has no device and refuses by name.
+  const bus = createLiveBus({ bench, resources });
   const io = createBenchIo({
+    resources,
     writePin: (pin, level) => {
       gpioOutputs[`GPIO${pin}`] = level ? 'high' : 'low';
       ioPins.add(pin);
@@ -1195,6 +1211,9 @@ function startBenchBehavior(body) {
     sampleDevice: (device) => sampleBenchDevice(device, body),
     measureDevice: (device) => measureBenchDevice(device, body),
     writeDevice: (device, payload) => writeBenchDevice(device, payload, body),
+    i2cRead: (address, reg, n) => bus.i2cRead(address, reg, n),
+    i2cWrite: (address, bytes) => bus.i2cWrite(address, bytes),
+    adcRead: (gpio) => bus.adcRead(gpio),
   });
   benchBehaviorIo = io;
   benchBehavior = createBehaviorRuntime({
@@ -1338,6 +1357,12 @@ async function plugIn(meta = {}) {
       armSoundGesture();
     },
   }) : null;
+  // The body on this link declares its resources in `configure`; the bench
+  // resolves an i2c or adc op by that name and asks the fixture. The bus is
+  // rebuilt when the table arrives, so a device is registered only for a
+  // resource the body actually declared and a part the bench actually carries.
+  setConfiguredResources([]);
+  let bus = createLiveBus({ bench, resources: configuredResources.table });
   benchIo = createBenchIo({
     // The bench's levels are keyed by the ESP32's own pin names (`GPIO5`), the
     // same shape a sketch writes and the LED/electrical models read.
@@ -1360,12 +1385,23 @@ async function plugIn(meta = {}) {
     sampleDevice: sampleBenchDevice,
     measureDevice: measureBenchDevice,
     writeDevice: writeBenchDevice,
+    resources: configuredResources.table,
+    i2cRead: (resource, reg, n) => bus.i2cRead(resource, reg, n),
+    i2cWrite: (resource, bytes) => bus.i2cWrite(resource, bytes),
+    adcRead: (gpio) => bus.adcRead(gpio),
   });
   boardRuntime = createBoardRuntime({
     board: bench.board,
     bench,
     outcome,
     ownership: ownershipOf(bench),
+    // Install the table before the runtime acks: the body's first op may follow
+    // the ack immediately, and a bench still holding the previous table would
+    // refuse hardware the brain just configured.
+    onConfigure: (msg) => {
+      setConfiguredResources(msg.resources);
+      bus = createLiveBus({ bench, resources: msg.resources });
+    },
     initDevices: (ids) => {
       const engineering = evaluateBench(bench, { firmware, ownership: ownershipOf(bench), stimuli: simulationStimuli(), initializing: true }).engineering;
       /** @type {Record<string, 'active'|'init-failed'>} */

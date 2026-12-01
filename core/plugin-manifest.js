@@ -7,6 +7,7 @@
 // trusted, and answers with a phrase or null. Nothing throws.
 
 import { commandProblem } from './io-program.js';
+import { driverNames } from './drivers/index.js';
 import { behaviorsProblem } from './behaviors.js';
 import { TEMPLATES, bodyProblem, toolsProblem, triggersProblem } from './bodies.js';
 
@@ -21,6 +22,12 @@ const COMMAND_NAME = /^[a-z][a-z0-9_]*$/;
 
 /** The two directions a gpio pin may have. */
 const DIRECTIONS = new Set(['input', 'output']);
+
+/** Names an object/table cannot safely carry: the simulator refuses them too. */
+const RESERVED_RESOURCE_NAMES = new Set(['__proto__', 'constructor', 'prototype']);
+
+/** The gains an adc input may be configured to. */
+const ADC_ATTEN = new Set(['0db', '2.5db', '6db', '11db']);
 
 /** Device drivers the runtime can answer today. A new driver is data here. */
 export const DEVICE_DRIVERS = /** @type {const} */ (['bme280', 'hc-sr04', 'tb6612fng', 'ws2812', 'sonar-servo', 'bme280-display']);
@@ -37,8 +44,9 @@ function isText(value) {
 
 /**
  * The resource table is the plugin's whole permission slip: a command may only
- * name a resource declared here. Part A settles only `gpio`, so any other kind
- * is refused by name (`resource "x" is not a gpio pin`) rather than guessed at.
+ * name a resource declared here. Three kinds are runnable: a `gpio` pin, an
+ * `i2c` device on a bus, and an `adc` input. An `i2c` resource names its bus
+ * pins and address, so a command can only reach the device the author declared.
  * @param {unknown} resources
  * @returns {string | null}
  */
@@ -46,9 +54,18 @@ export function resourcesProblem(resources) {
   if (!Array.isArray(resources)) return 'resources must be an array';
   /** @type {Set<string>} */
   const names = new Set();
+  /** One speed per (sda, scl) pair: two devices on one bus share its clock. */
+  /** @type {Map<string, number | undefined>} */
+  const busSpeeds = new Map();
+  /** One device per (sda, scl, address): duplicate endpoints are a bus fault. */
+  /** @type {Set<string>} */
+  const endpoints = new Set();
   for (const resource of resources) {
     if (!isObject(resource)) return 'resources must be a list of resources';
     if (!isText(resource.name)) return 'a resource has no name';
+    if (RESERVED_RESOURCE_NAMES.has(resource.name)) {
+      return `resource name "${resource.name}" is reserved`;
+    }
     if (names.has(resource.name)) return `two resources are called ${resource.name}`;
     names.add(resource.name);
     if (resource.kind === 'device') {
@@ -106,8 +123,56 @@ export function resourcesProblem(resources) {
       }
       continue;
     }
+    if (resource.kind === 'i2c') {
+      for (const key of /** @type {const} */ (['sda', 'scl'])) {
+        const pin = resource[key];
+        if (!Number.isInteger(pin) || pin < 0 || pin > 48) {
+          return `i2c "${resource.name}" needs an ${key} gpio number`;
+        }
+      }
+      if (resource.sda === resource.scl) {
+        return `i2c "${resource.name}" needs different sda and scl`;
+      }
+      if (!Number.isInteger(resource.address) || resource.address < 0 || resource.address > 127) {
+        return `i2c "${resource.name}" needs an address 0..127`;
+      }
+      if (resource.speed !== undefined && (!Number.isInteger(resource.speed) || resource.speed <= 0)) {
+        return `i2c "${resource.name}" speed must be a positive whole number`;
+      }
+      const bus = `${resource.sda}:${resource.scl}`;
+      if (busSpeeds.has(bus) && busSpeeds.get(bus) !== resource.speed) {
+        return `i2c resources on sda ${resource.sda}, scl ${resource.scl} must share one speed`;
+      }
+      busSpeeds.set(bus, resource.speed);
+      const endpoint = `${bus}:${resource.address}`;
+      if (endpoints.has(endpoint)) {
+        return `two i2c resources use sda ${resource.sda}, scl ${resource.scl} at address ${resource.address}`;
+      }
+      endpoints.add(endpoint);
+      // The name must be a decoder this brain actually has: a typo used to
+      // load and then read bytes nobody could interpret. No driver at all is
+      // allowed — the program then returns its raw bytes.
+      if (resource.driver !== undefined) {
+        if (!isText(resource.driver)) {
+          return `i2c "${resource.name}" driver must be a name`;
+        }
+        if (!driverNames().includes(resource.driver)) {
+          return `i2c "${resource.name}" driver "${resource.driver}" is not one this brain knows`;
+        }
+      }
+      continue;
+    }
+    if (resource.kind === 'adc') {
+      if (!Number.isInteger(resource.gpio) || resource.gpio < 0 || resource.gpio > 48) {
+        return `adc "${resource.name}" needs a gpio number`;
+      }
+      if (resource.atten !== undefined && !ADC_ATTEN.has(resource.atten)) {
+        return `adc "${resource.name}" atten must be one of ${[...ADC_ATTEN].join(', ')}`;
+      }
+      continue;
+    }
     if (resource.kind !== 'gpio') {
-      return `resource "${resource.name}" is not a gpio pin or a device`;
+      return `resource "${resource.name}" is not a gpio pin, an i2c device or an adc input`;
     }
     if (!Number.isInteger(resource.gpio)) return `resource "${resource.name}" has no gpio number`;
     if (!DIRECTIONS.has(resource.direction)) {
@@ -152,9 +217,11 @@ export function commandsProblem(commands, resources) {
 }
 
 /**
- * Every `esp:GPIO<n>` a link names has to be a gpio the manifest declared. The
- * other end of a link is a part pin, and resolving it is the simulator's work;
- * a `esp:GND` or `esp:3V3` names no permission and is left alone.
+ * Every `esp:GPIO<n>` a link names has to be a pin the manifest declared: a
+ * gpio resource's `gpio`, an adc resource's `gpio`, an i2c resource's `sda` or
+ * `scl`, or one of a device resource's pins. The other end of a link is a part
+ * pin, and resolving it is the simulator's work; a `esp:GND` or `esp:3V3` names
+ * no permission and is left alone.
  *
  * It lives here, not in `core/module-manifest.js`, because a plugin a person
  * saved and a module the repository ships are held to the same rule.
@@ -172,6 +239,12 @@ export function wiringProblem(wiring, resources) {
   for (const resource of Array.isArray(resources) ? resources : []) {
     if (!isObject(resource)) continue;
     if (resource.kind === 'gpio' && Number.isInteger(resource.gpio)) declared.add(resource.gpio);
+    if (resource.kind === 'adc' && Number.isInteger(resource.gpio)) declared.add(resource.gpio);
+    if (resource.kind === 'i2c') {
+      for (const key of /** @type {const} */ (['sda', 'scl'])) {
+        if (Number.isInteger(resource[key])) declared.add(resource[key]);
+      }
+    }
     if (resource.kind === 'device') {
       for (const key of /** @type {const} */ (['sda', 'scl', 'trig', 'echo', 'ain1', 'ain2', 'pwma', 'din', 'sig'])) {
         if (Number.isInteger(resource[key])) declared.add(resource[key]);
@@ -195,7 +268,7 @@ export function wiringProblem(wiring, resources) {
         continue;
       }
       if (!declared.has(Number(pin[1]))) {
-        return `wiring.links[${i}].${end} is ${point}, which is not declared by a gpio resource`;
+        return `wiring.links[${i}].${end} is ${point}, which is not declared by a resource`;
       }
     }
   }

@@ -11,7 +11,7 @@
 // Calibration (which wire is "left") is not here. It describes one car's
 // wiring, so it lives on that car's body.
 
-import { MAX_MOVE_MS } from '../../core/protocol.js';
+import { MAX_MOVE_MS, wireOpProblem } from '../../core/protocol.js';
 import { LEAD_MS } from '../../core/motion.js';
 
 const realSleep = (/** @type {number} */ ms) => new Promise((r) => setTimeout(r, ms));
@@ -39,7 +39,38 @@ const IO_SLACK_MS = 200;
  */
 const MAX_IO_ID = 255;
 
-/** @typedef {{ resolve: (value: unknown) => void, reject: (err: Error) => void, timer: ReturnType<typeof setTimeout> | null }} Pending */
+/** @typedef {{ resolve: (value: unknown) => void, reject: (err: Error) => void, timer: ReturnType<typeof setTimeout> | null, op: import('../../core/io-program.js').Op }} Pending */
+
+/**
+ * The shape a successful result must have for the op that asked. A body that
+ * answers `ok: true` with six bytes to a 7-byte read, or a level of 2, is not
+ * a value any decoder can use; turning that into an immediate error is the
+ * difference between a tool error and a timeout nobody can explain.
+ * Write ops may answer with anything (the bench sends null or the level).
+ * @param {import('../../core/io-program.js').Op} op
+ * @param {unknown} value
+ * @returns {string | null}
+ */
+function resultProblem(op, value) {
+  switch (op.op) {
+    case 'pin.read':
+      return value === 0 || value === 1 ? null : 'pin.read returned a level that is not 0 or 1';
+    case 'i2c.read': {
+      const wanted = Number(op.args?.read);
+      if (!Array.isArray(value) || value.length !== wanted) {
+        const got = Array.isArray(value) ? `${value.length} bytes` : typeof value;
+        return `i2c.read returned ${got}, expected ${wanted} bytes`;
+      }
+      return value.every((byte) => Number.isInteger(byte) && byte >= 0 && byte <= 255)
+        ? null : 'i2c.read returned a byte that is not a whole number 0..255';
+    }
+    case 'adc.read':
+      return Number.isInteger(value) && /** @type {number} */ (value) >= 0
+        ? null : 'adc.read returned no millivolt integer';
+    default:
+      return null;
+  }
+}
 
 /**
  * The IO half of the link (body plugins spec §5): one `cmd` out, one `result`
@@ -54,20 +85,54 @@ const MAX_IO_ID = 255;
  * — it does not queue, it only refuses when all 255 ids are somehow taken.
  */
 export class IoExecutor {
-  #send; #connected;
+  #send; #connected; #configure;
+  /** @type {(() => string | null) | null} */
+  #guard;
   /** @type {Map<number, Pending>} */ #pending = new Map();
   #nextId = 1;
 
   /**
    * @param {{ send(msg: object): void }} conn
-   * @param {{ connected?: boolean }} [opts]
+   * @param {{ connected?: boolean, configured?: boolean,
+   *           bodyGuard?: () => string | null }} [opts]
+   *   `configured: false` is the bridge before its `configured` ack (protocol
+   *   3): the body has not been told what it owns, so an op would be a command
+   *   to a bridge that is not ready. A v2 body is configured from the start.
+   *   `bodyGuard` is asked before every op: the robot uses it to refuse a body
+   *   whose resources changed after `configure` (a module install re-registers
+   *   plugins, and the bridge still holds the old table).
    */
   constructor(conn, opts = {}) {
     this.#send = (/** @type {object} */ msg) => conn.send(msg);
     this.#connected = opts.connected ?? true;
+    // One connection gets one answer: pending -> ready or refused, then fixed.
+    this.#configure = (opts.configured ?? true) ? 'ready' : 'pending';
+    this.#guard = opts.bodyGuard ?? null;
   }
 
   get connected() { return this.#connected; }
+
+  /** Whether the body has said `configured {ok:true}`. */
+  get configured() { return this.#configure === 'ready'; }
+
+  /** `pending`, `ready` or `refused`; only the first answer moves it. */
+  get configureState() { return this.#configure; }
+
+  /**
+   * The first `configured` answer and no other. A later `ok:true` cannot undo a
+   * refusal: the connection was told it cannot take these ops, and waiting for
+   * a different answer would be a second handshake nobody promised.
+   * @param {boolean} ok
+   * @returns {boolean} whether this answer was the one accepted
+   */
+  answerConfigured(ok) {
+    if (this.#configure !== 'pending') return false;
+    this.#configure = ok ? 'ready' : 'refused';
+    return true;
+  }
+
+  /** Kept for callers that set readiness directly; it goes through the gate. */
+  set configured(value) { this.answerConfigured(value === true); }
 
   /** A body that is gone answers nothing: settle the waiters now, not at their timeout. */
   set connected(value) {
@@ -97,12 +162,27 @@ export class IoExecutor {
    * @returns {Promise<unknown>}
    */
   io(op) {
+    // A lost link is the fact a person can act on; "not configured" would
+    // describe a bridge that is not there at all. Check it first.
     if (!this.#connected) return Promise.reject(new Error('disconnected'));
+    // The gate is before the wire, not after it: a command to a bridge that has
+    // not configured is a command nobody can carry out, and the turn's trace
+    // says exactly that one sentence.
+    if (!this.configured) return Promise.reject(new Error('bridge is not configured'));
+    // The body the brain is expanding against may not be the one this
+    // connection was configured with (a module install re-registers plugins).
+    const changed = this.#guard?.();
+    if (changed) return Promise.reject(new Error(changed));
+    // The sender owns the wire's closed vocabulary too: `device.*` and an
+    // out-of-range pulse must fail here, not at the body's parser or at a
+    // timeout nobody can explain.
+    const badOp = wireOpProblem(op);
+    if (badOp) return Promise.reject(new Error(badOp));
     const id = this.#allocateId();
     if (id === null) return Promise.reject(new Error('busy'));
 
     /** @type {Pending} */
-    const entry = /** @type {any} */ ({});
+    const entry = /** @type {any} */ ({ op });
     const promise = new Promise((resolve, reject) => {
       entry.resolve = resolve;
       entry.reject = reject;
@@ -141,8 +221,13 @@ export class IoExecutor {
     if (!entry) return;
     this.#pending.delete(id);
     if (entry.timer !== null) clearTimeout(entry.timer);
-    if (msg.ok) entry.resolve(msg.value);
-    else entry.reject(new Error(String(msg.error ?? 'io failed')));
+    if (msg.ok) {
+      const problem = resultProblem(entry.op, msg.value);
+      if (problem) entry.reject(new Error(problem));
+      else entry.resolve(msg.value);
+    } else {
+      entry.reject(new Error(String(msg.error ?? 'io failed')));
+    }
   }
 
   /**

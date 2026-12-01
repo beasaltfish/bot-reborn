@@ -10,8 +10,9 @@
  * 2 since 2026-10-17: a body no longer says what it has (caps) or reports its
  * motors — how a character moves is its config's to say (body motion spec §4).
  * 3 since 2026-11-22: a body may answer one bounded IO op at a time (`cmd` /
- * `result`, body plugins design §6). A brain accepts 2 as well, for the
- * built-in bodies that predate the bridge; only a plugin body needs 3.
+ * `result`, body plugins design §6), and is told what it owns first
+ * (`configure` / `configured`). A brain accepts 2 as well, for the built-in
+ * bodies that predate the bridge; only a plugin body needs 3.
  */
 export const PROTOCOL = 3;
 
@@ -69,12 +70,128 @@ const FROM_BODY = {
   // The answer to one `cmd`, matched by its id. `ok: false` carries a phrase the
   // brain traces; `value` is the read's raw number (body plugins design §6).
   result: (m) => typeof m.id === 'number' && typeof m.ok === 'boolean',
+  // The bridge's answer to `configure`. Only `ok: true` makes it ready; a
+  // refusal carries the phrase the brain logs (body plugins design §6).
+  configured: (m) => typeof m.ok === 'boolean'
+    && (m.error === undefined || typeof m.error === 'string'),
 };
+
+/**
+ * A whole number in a closed range. The wire has no other kind of number: a
+ * fractional pin, byte or length is a body's guess at the hardware, not a value.
+ * @param {any} value
+ * @param {number} low
+ * @param {number} high
+ */
+function wholeBetween(value, low, high) {
+  return Number.isInteger(value) && value >= low && value <= high;
+}
+
+/**
+ * An i2c/adc op names its resource; the address and the pins live there. A
+ * whitespace-only name is no name, the same way the loader reads it.
+ * @param {any} value
+ */
+function namesResource(value) {
+  return typeof value === 'string' && value.trim() !== '';
+}
+
+/**
+ * The longest `pwm` the bridge takes. One 50 Hz period is 20 ms, which is as
+ * long as a servo frame or a hobby PWM pulse gets here; a larger `us` is an
+ * arbitrary timer value, not a pulse this project models.
+ */
+export const MAX_PULSE_US = 20_000;
+
+/**
+ * An i2c/adc op that also carries an address or a pin is reaching for hardware
+ * its manifest never declared, so it is refused here as the loader refuses it.
+ * @param {any} args
+ */
+function noAddressOrPin(args) {
+  return args.address === undefined && args.pin === undefined;
+}
+
+/**
+ * 1..64 whole bytes, the same bound the loader and the bench keep.
+ * @param {any} value
+ */
+function isByteList(value) {
+  return Array.isArray(value) && value.length >= 1 && value.length <= 64
+    && value.every((byte) => wholeBetween(byte, 0, 255));
+}
+
+/**
+ * Why one IO op cannot go on the bridge wire, or null. Six shapes reach a
+ * bridge: `pin.write`/`pin.read`, `pwm` (already mapped to `us` by the brain),
+ * and `i2c.read`/`i2c.write`/`adc.read`, which name a resource and carry no
+ * address or pin. The `device.*` ops stay simulator-only in stage 3a, so they
+ * are not part of this wire yet.
+ *
+ * The parser and the sender share this one check: a body's parser must refuse
+ * the same frame a brain must never send, and a test that only watches the
+ * receiver cannot see a frame the sender should have stopped.
+ * @param {{ op?: unknown, args?: unknown, safe?: unknown }} op
+ * @returns {string | null}
+ */
+export function wireOpProblem(op) {
+  if (typeof op !== 'object' || op === null || Array.isArray(op)) return 'op must be an object';
+  const args = /** @type {any} */ (op).args;
+  if (typeof args !== 'object' || args === null || Array.isArray(args)) {
+    return `op "${String(op.op)}" args must be an object`;
+  }
+  const name = String(op.op);
+  const safe = /** @type {any} */ (op).safe;
+  const safeOk = safe === 0 || safe === 1;
+  switch (op.op) {
+    case 'pin.write':
+      if (!wholeBetween(args.pin, 0, 48)) return 'pin.write needs a pin 0..48';
+      if (args.level !== 0 && args.level !== 1) return 'pin.write needs a level of 0 or 1';
+      return safeOk ? null : 'pin.write needs a safe of 0 or 1';
+    case 'pin.read':
+      return wholeBetween(args.pin, 0, 48) ? null : 'pin.read needs a pin 0..48';
+    case 'pwm':
+      if (!wholeBetween(args.pin, 0, 48)) return 'pwm needs a pin 0..48';
+      if (typeof args.us !== 'number' || !Number.isFinite(args.us)
+        || args.us < 0 || args.us > MAX_PULSE_US) {
+        return `pwm us must be 0..${MAX_PULSE_US}`;
+      }
+      return safeOk ? null : 'pwm needs a safe of 0 or 1';
+    case 'i2c.read':
+      if (!noAddressOrPin(args)) return 'i2c.read takes no address or pin; the resource names it';
+      if (!namesResource(args.target)) return 'i2c.read needs a target name';
+      return wholeBetween(args.read, 1, 64) ? null : 'i2c.read needs a read of 1..64 bytes';
+    case 'i2c.write':
+      if (!noAddressOrPin(args)) return 'i2c.write takes no address or pin; the resource names it';
+      if (!namesResource(args.target)) return 'i2c.write needs a target name';
+      return isByteList(args.write) ? null : 'i2c.write needs a write of 1..64 whole numbers 0..255';
+    case 'adc.read':
+      if (!noAddressOrPin(args)) return 'adc.read takes no address or pin; the resource names it';
+      return namesResource(args.target) ? null : 'adc.read needs a target name';
+    default:
+      return `op "${name}" is not on the bridge wire`;
+  }
+}
+
+/** @param {any} m */
+function cmdArgsOk(m) {
+  return wireOpProblem(m) === null;
+}
 
 /** @type {Record<string, (m: any) => boolean>} */
 const FROM_BRAIN = {
   welcome: () => true,
   reject: (m) => typeof m.reason === 'string',
+  // What the bridge is expected to own, before any op: the abilities, the
+  // channels and the resources, as the resolved body declared them. Every entry
+  // is bounded and flat — a microcontroller has to be able to walk it without
+  // allocating (body plugins design §6).
+  configure: (m) => Array.isArray(m.capabilities)
+    && m.capabilities.every((/** @type {unknown} */ c) => typeof c === 'string')
+    && Array.isArray(m.channels)
+    && m.channels.every((/** @type {unknown} */ c) => typeof c === 'string')
+    && Array.isArray(m.resources)
+    && m.resources.every((/** @type {unknown} */ r) => typeof r === 'object' && r !== null && !Array.isArray(r)),
   move: (m) => DRIVES.includes(m.drive) && STEERS.includes(m.steer)
     && Number.isInteger(m.ms) && m.ms >= 1 && m.ms <= MAX_MOVE_MS,
   stop: () => true,
@@ -84,14 +201,9 @@ const FROM_BRAIN = {
   pong: () => true,
   // One IO primitive, never a program: the brain expands a command and sends
   // each op on its own (body plugins design §6). The shape is the C bridge's
-  // too, so the shared vectors exercise one contract, not two.
-  cmd: (m) => Number.isInteger(m.id) && m.id >= 1 && m.id <= 255
-    && (m.op === 'pin.write' || m.op === 'pin.read')
-    && m.args !== null && typeof m.args === 'object'
-    && Number.isInteger(m.args.pin) && m.args.pin >= 0 && m.args.pin <= 48
-    && (m.op === 'pin.read'
-      || (Number.isInteger(m.args.level) && (m.args.level === 0 || m.args.level === 1)
-        && Number.isInteger(m.safe) && (m.safe === 0 || m.safe === 1))),
+  // too, so the shared vectors exercise one contract, not two — except the
+  // i2c/adc shapes, which the unchanged C parser does not know until 3b.
+  cmd: (m) => wholeBetween(m.id, 1, 255) && cmdArgsOk(m),
   fault: (m) => ['stt', 'llm', 'tts'].includes(m.part)
     && (m.status === null || Number.isInteger(m.status))
     && ['http', 'timeout', 'network', 'other'].includes(m.kind),

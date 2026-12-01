@@ -162,8 +162,149 @@ test('a key this stage does not know is kept inside its section', () => {
   assert.equal(manifestProblem(m), null);
 });
 
-test('an i2c resource is refused by name until stage 3 reads it', () => {
-  const m = /** @type {any} */ (screen());
-  m.hardware.resources = [{ kind: 'i2c', name: 'env', sda: 8, scl: 9, address: 118 }];
-  assert.match(manifestProblem(m) ?? '', /resource "env" is not a gpio pin/);
+/** A body that talks to an i2c sensor and an adc input. */
+const env = () => ({
+  id: 'env-sensor', label: { en: 'Environment sensor', zh: '环境传感器' },
+  parts: ['esp32', 'bme280'],
+  resources: [
+    { name: 'env', kind: 'i2c', sda: 8, scl: 9, address: 118, speed: 400000, driver: 'bme280' },
+    { name: 'light', kind: 'adc', gpio: 3, atten: '11db' },
+  ],
+  commands: [
+    { name: 'env_read', timeoutMs: 400, returns: true,
+      run: [
+        { op: 'i2c.write', args: { target: 'env', write: [136] } },
+        { op: 'i2c.read', args: { target: 'env', read: 26 } },
+        { op: 'i2c.write', args: { target: 'env', write: [225] } },
+        { op: 'i2c.read', args: { target: 'env', read: 7 } },
+        { op: 'i2c.write', args: { target: 'env', write: [247] } },
+        { op: 'i2c.read', args: { target: 'env', read: 8 } },
+      ] },
+    { name: 'light_read', timeoutMs: 200, returns: true,
+      run: [{ op: 'adc.read', args: { target: 'light' } }] },
+  ],
+});
+
+test('i2c and adc resources with matching commands are accepted', () => {
+  assert.equal(manifestProblem(env()), null);
+  assert.deepEqual(bodyFrom(env()).resources, env().resources);
+});
+
+test('an i2c address outside 0..127 is refused', () => {
+  const m = { ...env(), resources: [{ ...env().resources[0], address: 128 }, env().resources[1]] };
+  assert.match(manifestProblem(m) ?? '', /i2c "env" needs an address 0\.\.127/);
+});
+
+test('i2c pins are in range and different', () => {
+  const badPin = { ...env(), resources: [{ ...env().resources[0], sda: 49 }, env().resources[1]] };
+  assert.match(manifestProblem(badPin) ?? '', /i2c "env" needs an sda gpio number/);
+  const samePin = { ...env(), resources: [{ ...env().resources[0], sda: 9 }, env().resources[1]] };
+  assert.match(manifestProblem(samePin) ?? '', /i2c "env" needs different sda and scl/);
+});
+
+test('an adc atten is one of the four gains', () => {
+  const m = { ...env(), resources: [env().resources[0], { ...env().resources[1], atten: '20db' }] };
+  assert.match(manifestProblem(m) ?? '', /adc "light" atten must be one of/);
+});
+
+test('an adc gpio outside 0..48 is refused', () => {
+  const m = { ...env(), resources: [env().resources[0], { ...env().resources[1], gpio: 49 }] };
+  assert.match(manifestProblem(m) ?? '', /adc "light" needs a gpio number/);
+});
+
+test('an i2c speed is a positive whole number', () => {
+  const m = { ...env(), resources: [{ ...env().resources[0], speed: 1.5 }, env().resources[1]] };
+  assert.match(manifestProblem(m) ?? '', /i2c "env" speed must be a positive whole number/);
+});
+
+test('two devices on one pin pair must share one speed', () => {
+  const other = { ...env().resources[0], name: 'env2', address: 119, driver: undefined, speed: 100000 };
+  const m = { ...env(), resources: [env().resources[0], other, env().resources[1]] };
+  assert.match(manifestProblem(m) ?? '',
+    /i2c resources on sda 8, scl 9 must share one speed/);
+});
+
+test('two resources at one bus endpoint are refused', () => {
+  const other = { ...env().resources[0], name: 'env2' };
+  const m = { ...env(), resources: [env().resources[0], other, env().resources[1]] };
+  assert.match(manifestProblem(m) ?? '',
+    /two i2c resources use sda 8, scl 9 at address 118/);
+});
+
+test('a bme280 program with a 6-byte read is refused at load', () => {
+  const m = {
+    ...env(),
+    commands: [{
+      name: 'env_read', timeoutMs: 400, returns: true,
+      run: [
+        { op: 'i2c.write', args: { target: 'env', write: [136] } },
+        { op: 'i2c.read', args: { target: 'env', read: 6 } },
+      ],
+    }],
+  };
+  assert.match(manifestProblem(m) ?? '',
+    /driver "bme280" needs reads of 26\+8 or 26\+7\+8 bytes/);
+});
+
+test('an i2c driver is a non-empty name', () => {
+  const m = { ...env(), resources: [{ ...env().resources[0], driver: '' }, env().resources[1]] };
+  assert.match(manifestProblem(m) ?? '', /i2c "env" driver must be a name/);
+});
+
+test('an i2c driver this brain cannot decode is refused at load', () => {
+  // A typo used to load and then read bytes nobody could interpret.
+  const m = { ...env(), resources: [{ ...env().resources[0], driver: 'sht31' }, env().resources[1]] };
+  assert.match(manifestProblem(m) ?? '', /i2c "env" driver "sht31" is not one this brain knows/);
+});
+
+test('a reserved resource name is refused by the loader', () => {
+  for (const name of ['__proto__', 'constructor', 'prototype']) {
+    const m = { ...env(), resources: [{ ...env().resources[0], name }, env().resources[1]] };
+    assert.match(manifestProblem(m) ?? '', new RegExp(`resource name "${name}" is reserved`), name);
+  }
+});
+
+test('two resources with one name are refused, whatever their kinds', () => {
+  const m = { ...env(), resources: [env().resources[0], { ...env().resources[1], name: 'env' }] };
+  assert.match(manifestProblem(m) ?? '', /two resources are called env/);
+});
+
+test('a resource kind this stage does not know is refused by name', () => {
+  const m = { ...env(), resources: [{ name: 'bus', kind: 'spi', sda: 8, scl: 9 }] };
+  assert.match(manifestProblem(m) ?? '', /resource "bus" is not a gpio pin, an i2c device or an adc input/);
+});
+
+test('wiring may name an i2c resource’s sda and scl', () => {
+  const m = {
+    ...env(),
+    wiring: { links: [
+      { a: 'esp:GPIO8', b: 'env:SDA' },
+      { a: 'esp:GPIO9', b: 'env:SCL' },
+    ] },
+  };
+  assert.equal(manifestProblem(m), null);
+});
+
+test('a wiring pin no resource declares is refused', () => {
+  const m = { ...env(), wiring: { links: [{ a: 'esp:GPIO7', b: 'env:SDA' }] } };
+  assert.match(manifestProblem(m) ?? '', /GPIO7.*not declared/);
+});
+
+test('wiring may name an adc resource’s gpio', () => {
+  const m = { ...env(), wiring: { links: [{ a: 'esp:GPIO3', b: 'light:AO' }] } };
+  assert.equal(manifestProblem(m), null);
+});
+
+test('a device resource’s pins still count as declared for wiring', () => {
+  const m = {
+    id: 'sonar', label: { en: 'Sonar', zh: '声呐' },
+    parts: ['esp32', 'hc-sr04'],
+    resources: [{ name: 'sonar', kind: 'device', driver: 'hc-sr04', trig: 5, echo: 6 }],
+    commands: [{ name: 'measure', timeoutMs: 500, run: [{ op: 'device.measure', args: { device: 'sonar' } }] }],
+    wiring: { links: [
+      { a: 'esp:GPIO5', b: 'sonar:TRIG' },
+      { a: 'esp:GPIO6', b: 'sonar:ECHO' },
+    ] },
+  };
+  assert.equal(manifestProblem(m), null);
 });
