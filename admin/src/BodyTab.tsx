@@ -182,9 +182,11 @@ export function BodyTab({ detail, update }: { detail: Detail; update(p: Patch): 
    * one that does not carry the saved body, leaves the character where it was
    * rather than pointing at a body the page cannot draw.
    *
-   * Everything the old body overrode is removed in the same write: the saved
-   * file is the whole body now, so its actions, triggers and display are the
-   * template's again, and a body that was paired before must pair again.
+   * The tools and triggers the old body overrode are removed in the same write:
+   * the saved file is the whole body now, so its actions and triggers are the
+   * file's again, and a body that was paired before must pair again. The
+   * character's own display settings stay: `display: null` would remove the
+   * display entirely, animation included, not just the override.
    */
   const followSaved = async (id: string) => {
     setFailure(null);
@@ -201,7 +203,7 @@ export function BodyTab({ detail, update }: { detail: Detail; update(p: Patch): 
     update({
       config: {
         body: {
-          id, template: id, tools: null, triggers: null, display: null, extraConstraints: null,
+          id, template: id, tools: null, triggers: null, extraConstraints: null,
         },
       },
     });

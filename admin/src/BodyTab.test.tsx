@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { TEMPLATES, pluginBodies, registerPlugins } from '../../core/bodies.js';
+import { TEMPLATES, pluginBodies, registerPlugins, resolveBody } from '../../core/bodies.js';
 import { BodyTab } from './BodyTab';
 import { installFakeApi } from './test/fakeApi';
 import type { BodyAction, Detail, Patch } from './types';
@@ -943,6 +943,7 @@ describe('BodyTab: save any body as a new body', () => {
     label: { en: 'My pet', zh: '我的宠物' },
     commands: [],
     resources: [],
+    manifest: { display: { anims: 'pet' } },
   };
 
   /** A brain that lists nothing, accepts one save, and lists the saved body
@@ -1037,10 +1038,15 @@ describe('BodyTab: save any body as a new body', () => {
     expect(update).toHaveBeenCalledWith({
       config: {
         body: {
-          id: 'my-pet', template: 'my-pet', tools: null, triggers: null, display: null, extraConstraints: null,
+          id: 'my-pet', template: 'my-pet', tools: null, triggers: null, extraConstraints: null,
         },
       },
     });
+    // `display: null` would remove the display itself, animation included, so
+    // the switch must leave the saved body's own display alone.
+    const patchBody = update.mock.calls[0][0].config.body;
+    expect(patchBody).not.toHaveProperty('display');
+    expect(resolveBody('my-pet', patchBody).display?.anims).toBe('pet');
     expect(screen.getByRole('status')).toHaveTextContent(/pair/i);
     const savedAt = calls.findIndex((call) => call.method === 'POST' && call.path === '/api/bodies/save');
     const refreshedAt = calls.findIndex((call, at) => at > savedAt && call.method === 'GET' && call.path === '/api/bodies');

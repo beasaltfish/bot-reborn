@@ -64,8 +64,10 @@ rebuild the context from the diff.
   counted; `ftdi` and `phone` have no bench part). The
   hidden `dry-run` derives none, so its Save is disabled with a reason. After a
   save the page re-reads `/api/bodies`, switches the character to the new id
-  (with `template: id`, and `tools`/`triggers`/`display`/`extraConstraints`
-  cleared), and says the body must pair again.
+  (with `template: id`, and `tools`/`triggers`/`extraConstraints` cleared),
+  and says the body must pair again. The character's own display settings are
+  left alone: `display: null` would remove the display itself, animation
+  included, not just an override.
 - The editor's hardware rows cover `gpio` (pin 0..48, direction, and a safe
   level for an output), `i2c` (sda/scl 0..48, address 0..127, optional speed)
   and `adc` (pin, optional attenuation); Add picks a kind and Remove deletes
