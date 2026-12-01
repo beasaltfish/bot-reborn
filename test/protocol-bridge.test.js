@@ -52,6 +52,7 @@ test('the six cmd shapes the bridge executes are accepted', () => {
     { op: 'pin.write', args: { pin: 5, level: 1 }, safe: 0, timeoutMs: 200 },
     { op: 'pin.read', args: { pin: 4 }, timeoutMs: 200 },
     { op: 'pwm', args: { pin: 5, us: 1450 }, safe: 0, timeoutMs: 200 },
+    { op: 'pwm', args: { pin: 5, us: 20000 }, safe: 0, timeoutMs: 200 },
     { op: 'i2c.read', args: { target: 'env', read: 8 }, timeoutMs: 400 },
     { op: 'i2c.write', args: { target: 'env', write: [0xf7] }, timeoutMs: 400 },
     { op: 'i2c.write', args: { target: 'env', write: [0x88, 0x01, 0x02] }, timeoutMs: 400 },
@@ -77,6 +78,8 @@ test('a bad id, target, read count, byte list or safe value is refused', () => {
   assert.equal(refused({ type: 'cmd', id: 0, op: 'pin.read', args: { pin: 4 } }, 'brain'), true);
   assert.equal(refused({ type: 'cmd', id: 256, op: 'pin.read', args: { pin: 4 } }, 'brain'), true);
   assert.equal(cmd('i2c.read', { target: '', read: 8 }), true);
+  assert.equal(cmd('i2c.read', { target: '   ', read: 8 }), true);
+  assert.equal(cmd('adc.read', { target: '\t' }), true);
   assert.equal(cmd('i2c.read', { target: 'env' }), true);
   assert.equal(cmd('i2c.read', { target: 'env', read: 0 }), true);
   assert.equal(cmd('i2c.read', { target: 'env', read: 65 }), true);
@@ -89,6 +92,8 @@ test('a bad id, target, read count, byte list or safe value is refused', () => {
   assert.equal(cmd('i2c.write', { target: 'env', write: ['1'] }), true);
   assert.equal(cmd('pwm', { pin: 5 }, { safe: 0 }), true, 'pwm needs us');
   assert.equal(cmd('pwm', { pin: 5, us: 'fast' }, { safe: 0 }), true);
+  assert.equal(cmd('pwm', { pin: 5, us: 20001 }, { safe: 0 }), true);
+  assert.equal(cmd('pwm', { pin: 5, us: -1 }, { safe: 0 }), true);
   assert.equal(cmd('pin.write', { pin: 5, level: 1 }), true, 'a write needs safe');
   assert.equal(cmd('pin.write', { pin: 5, level: 1 }, { safe: 2 }), true);
   assert.equal(cmd('device.sample', { device: 'env' }), true, 'device ops stay off the shared wire');

@@ -78,7 +78,8 @@ Four layers; only the last two are a person's to write.
   call. `commandProblem` checks one once at load; `expandCommand` turns one call
   into the ops to send, after checking the substituted values against the
   command's own schema. A command that ends in a read says `returns: true`, and
-  hands back the last read's value; any reads before it are its data.
+  hands back the last read's value, or the list of reads when the program reads
+  more than once (a driver decodes that list).
 - **Actions** are the model's vocabulary: a name, the `say` text that teaches
   when to call it, an optional args schema, and a `run` program of verb steps
   and command steps (`core/actions.js` checks the shape; `expand` fills an
@@ -112,6 +113,17 @@ in the log, never a reason not to start. The format and an example are in
 [`docs/hardware/plugin-example.md`](hardware/plugin-example.md); a plugin is
 **simulator-only** until the bridge firmware exists.
 
+`bodyProblem()` (`core/bodies.js`) is the single check on any body, template or
+hand-written: it refuses an action that needs a capability the body lacks, a
+trigger naming an action that is not there, a capability with no matching
+channel, a malformed constraints list, and a body that both poses and draws (one
+screen, one surface). `test/bodies.test.js` runs it on every template.
+
+The dry run is in the table but not in the picker (`?bench` shows it). As far
+as the model can tell it is the toy — the same prompt and the same four actions
+— but every verb is only written to the brain's log, and no frame reaches the
+screen. It is how the orders are read back with nothing to drive.
+
 ### Resources, drivers and the configure handshake
 
 A resource is the only hardware a command may name, and the table is the whole
@@ -142,10 +154,10 @@ The **driver registry** is `core/drivers/index.js`: a closed table of decoders
 (`DRIVERS`, `bme280` today) that turns a returning program's raw read values
 into a value the model can use. An `i2c` resource may name one; the loader
 refuses a name the registry does not have, so a manifest cannot point at a
-decoder that does not exist. `expandCommand` puts the name on the returning io
-step as `decode`; the brain strips it before the wire and decodes the values
-the body sends back. Without a driver the model gets the list of raw reads,
-which is honest rather than guessed.
+decoder that does not exist. `expandCommand` returns the name as `decode`;
+`core/actions.js` attaches it to the last io step and the brain strips it
+before the wire, then decodes the values the body sends back. Without a driver
+the model gets the list of raw reads, which is honest rather than guessed.
 
 `bme280` is the first decoder and sets the shape a device driver has to fit.
 Its program is either two reads — the 26-byte temperature/pressure calibration
@@ -158,8 +170,9 @@ Calibration fields are little-endian; a wrong block length is refused with a
 sentence, not decoded partially.
 
 A command with `"returns": true` must have **at least one read and end on a
-read** — that is its answer; earlier reads are the data the driver or the model
-reads with it. A trailing read without `returns` is refused, because its value
+read** — that is its answer. One read is the whole value; more than one is the
+list of reads, which a driver decodes (a BME280's two calibration blocks plus
+its data). A trailing read without `returns` is refused, because its value
 would be silently dropped.
 
 A protocol-3 body is told what it owns before it is sent any op. Right after
@@ -181,26 +194,16 @@ The shared C vectors in `firmware/test/brain-messages.json` do not carry
 `configure`/`configured` yet, because the ESP32 parser is unchanged in stage
 3a; the JS cases in `test/protocol-bridge.test.js` cover them until 3b.
 
-The simulator answers both: `sim/main.js` acks `configure` and keeps the
-resource table, `sim/bus.js` is a fixture bus by address plus named ADC inputs,
-and `sim/bench-io.js` resolves a `target` against that table before asking the
-bus. A device that is not at that address answers `unavailable`, never zeros,
-and an ADC input reads back the millivolts it was given; an undeclared input or
+The simulator answers both: the board runtime (`sim/firmware/runtime.js`) acks
+`configure`, `sim/main.js` stores the table it carried, `sim/bus.js` is a
+fixture bus by address plus named ADC inputs, and `sim/bench-io.js` resolves a
+`target` against that table before asking the bus. A device that is not at that
+address answers `unavailable`, never zeros, and an ADC input reads back the
+millivolts it was given; an undeclared input or
 address is refused the same way. The live workbench builds its bus with no
 fixture, so an i2c/adc op in a live session refuses by name or address today;
 the tests register one. The fake bus and the real path share `core/drivers`, so
 the bench and a bridge cannot decode the same bytes two different ways.
-
-`bodyProblem()` (`core/bodies.js`) is the single check on any body, template or
-hand-written: it refuses an action that needs a capability the body lacks, a
-trigger naming an action that is not there, a capability with no matching
-channel, a malformed constraints list, and a body that both poses and draws (one
-screen, one surface). `test/bodies.test.js` runs it on every template.
-
-The dry run is in the table but not in the picker (`?bench` shows it). As far
-as the model can tell it is the toy — the same prompt and the same four actions
-— but every verb is only written to the brain's log, and no frame reaches the
-screen. It is how the orders are read back with nothing to drive.
 
 ### Demos are bodies
 

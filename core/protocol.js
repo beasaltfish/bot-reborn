@@ -88,12 +88,20 @@ function wholeBetween(value, low, high) {
 }
 
 /**
- * An i2c/adc op names its resource; the address and the pins live there.
+ * An i2c/adc op names its resource; the address and the pins live there. A
+ * whitespace-only name is no name, the same way the loader reads it.
  * @param {any} value
  */
 function namesResource(value) {
-  return typeof value === 'string' && value !== '';
+  return typeof value === 'string' && value.trim() !== '';
 }
+
+/**
+ * The longest `pwm` the bridge takes. One 50 Hz period is 20 ms, which is as
+ * long as a servo frame or a hobby PWM pulse gets here; a larger `us` is an
+ * arbitrary timer value, not a pulse this project models.
+ */
+const MAX_PULSE_US = 20_000;
 
 /**
  * An i2c/adc op that also carries an address or a pin is reaching for hardware
@@ -141,7 +149,8 @@ function cmdArgsOk(m) {
       return wholeBetween(args.pin, 0, 48);
     case 'pwm':
       return wholeBetween(args.pin, 0, 48)
-        && typeof args.us === 'number' && Number.isFinite(args.us) && args.us >= 0
+        && typeof args.us === 'number' && Number.isFinite(args.us)
+        && args.us >= 0 && args.us <= MAX_PULSE_US
         && hasSafe(m);
     case 'i2c.read':
       return noAddressOrPin(args) && namesResource(args.target) && wholeBetween(args.read, 1, 64);

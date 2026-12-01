@@ -92,7 +92,7 @@ from an action of your own.
 
   | kind | fields | used by |
   | --- | --- | --- |
-  | `gpio` | `name`, `gpio` 0–48, `direction`, `safe` (outputs) | `pin.write`, `pin.read`, `pwm` |
+  | `gpio` | `name`, `gpio`, `direction`, `safe` (outputs) | `pin.write`, `pin.read`, `pwm` |
   | `i2c` | `name`, `sda`, `scl`, `address` 0–127, optional `speed`, optional `driver` | `i2c.write`, `i2c.read` |
   | `adc` | `name`, `gpio` 0–48, optional `atten` (`0db`, `2.5db`, `6db`, `11db`) | `adc.read` |
 
@@ -111,9 +111,9 @@ from an action of your own.
   substituted value is checked against `args` before any op is built. A `pwm`
   step may carry one linear `map`, whose output is clamped to its `to` range. A
   command that ends in a read must also say `"returns": true`; it then has **at
-  least one read and ends on a read**. The last read is what the model reads
-  back; earlier reads are data for it (a driver's calibration blocks), and with
-  no driver the model gets the list of all the reads.
+  least one read and ends on a read**. One read is the value the model reads
+  back; when the program reads more than once, the model gets the list of reads,
+  and a driver decodes that list (a BME280's calibration blocks plus its data).
 - `tools.examples` are the model's tools: the action list the character may
   adopt at install. `tools.triggers` maps a physical event (`shake`, `button`)
   to one of those actions.
@@ -132,7 +132,7 @@ from an action of your own.
 | --- | --- | --- | --- |
 | `pin.write` | `pin`, `level` | a gpio output | `level` is `0`, `1`, or `$argument` resolving to one of those. The op carries the output's `safe`. |
 | `pin.read` | `pin` | a gpio input | one level, `0` or `1`. |
-| `pwm` | `pin`, `value`, optional `map: { from: [a, b], to: [c, d] }` | a gpio output | `value` is a finite number or `$argument`; with a map the result is `us`, clamped to the `to` range. The op carries the output's `safe`. The bench answers `unavailable` — no pulse model yet. |
+| `pwm` | `pin`, `value`, optional `map: { from: [a, b], to: [c, d] }` | a gpio output | `value` is a finite number or `$argument`; with a map the result is `us`, clamped to the `to` range. The wire `us` must be 0–20000 (one 50 Hz period), so keep a map's `to` inside that. The op carries the output's `safe`. The bench answers `unavailable` — no pulse model yet. |
 | `i2c.write` | `target`, `write`: 1–64 bytes | an `i2c` resource | writes `[register, ...data]`; the first byte becomes the register the next read starts from. No `safe`: a bus write is not a level to restore. |
 | `i2c.read` | `target`, `read`: 1–64 | an `i2c` resource | reads that many bytes from the register the last `i2c.write` to this device set. A program that reads without writing first is refused at load. |
 | `adc.read` | `target` | an `adc` resource | one raw reading, in millivolts on the bench. The gain (`atten`) is the resource's. |
