@@ -5,20 +5,32 @@
 //
 // Every write remembers the pin and the `safe` that came with it. Disconnect
 // restores all of them — a body that goes away must not leave a pin driven.
-// `pwm`, `i2c.*` and `adc.read` are in the closed vocabulary but have no
-// simulator model yet; they answer `unavailable` instead of guessing, because a
-// spoken `ok:true` for a pulse nothing sees is a lie.
+// A read is not a level to hold: there is nothing to restore, so disconnect
+// leaves the bus and its answers exactly as they were.
+//
+// `pwm` is in the closed vocabulary but has no simulator model yet; it answers
+// `unavailable` instead of guessing, because a spoken `ok:true` for a pulse
+// nothing sees is a lie. `i2c.*` and `adc.read` resolve the resource named by
+// the op's `target` — the address and the pin live on the resource, never on
+// the wire — and then ask the bench's bus for the answer. A resource the body
+// did not declare, or an address the bench has no device for, is refused just
+// as loudly.
 
 /** @typedef {{ op: string, args?: Record<string, unknown>, safe?: number, timeoutMs?: number }} IoOp */
+/** @typedef {{ name: string, kind?: string, address?: number, gpio?: number }} Resource */
 
 /**
  * @typedef {{
  *   pins?: Record<string, number>,
+ *   resources?: Map<string, Resource> | Record<string, Resource>,
  *   writePin?: (pin: number, level: 0 | 1) => void,
  *   readPin?: (pin: number) => unknown,
  *   sampleDevice?: (device: string) => unknown,
  *   measureDevice?: (device: string) => void,
  *   writeDevice?: (device: string, payload: Record<string, unknown>) => void,
+ *   i2cRead?: (address: number, reg: number, n: number) => number[],
+ *   i2cWrite?: (address: number, bytes: number[]) => void,
+ *   adcRead?: (gpio: number) => number,
  * }} BenchIoHooks
  */
 
@@ -28,6 +40,49 @@ function integerArg(value, what) {
     throw new Error(`bad-args: ${what} must be a non-negative integer`);
   }
   return /** @type {number} */ (value);
+}
+
+/** @param {number} value @param {string} what @param {number} high */
+function bounded(value, what, high) {
+  if (!Number.isInteger(value) || /** @type {number} */ (value) < 0 || /** @type {number} */ (value) > high) {
+    throw new Error(`bad-args: ${what} must be a whole number 0..${high}`);
+  }
+  return /** @type {number} */ (value);
+}
+
+/** @param {BenchIoHooks} hooks @param {unknown} name @returns {Resource | undefined} */
+function resourceNamed(hooks, name) {
+  if (typeof name !== 'string' || name === '') return undefined;
+  const table = hooks.resources;
+  if (!table) return undefined;
+  if (table instanceof Map) return table.get(name);
+  return Object.hasOwn(table, name) ? table[name] : undefined;
+}
+
+/**
+ * One i2c op's target, as the address its resource declares. The address is
+ * the resource's, never the op's: an op that carries one is refused here too.
+ * @param {BenchIoHooks} hooks @param {unknown} target @param {string} op
+ * @returns {number}
+ */
+function i2cAddress(hooks, target, op) {
+  const resource = resourceNamed(hooks, target);
+  if (!resource) throw new Error(`unavailable: ${op} target "${String(target)}" is not declared`);
+  if (resource.kind !== 'i2c') {
+    throw new Error(`unavailable: resource "${resource.name}" is not an i2c device`);
+  }
+  if (!Number.isInteger(resource.address)) {
+    throw new Error(`unavailable: resource "${resource.name}" declares no i2c address`);
+  }
+  return bounded(/** @type {number} */ (resource.address), `resource "${resource.name}" address`, 0x7f);
+}
+
+/** @param {unknown} bytes @param {string} what */
+function byteList(bytes, what) {
+  if (!Array.isArray(bytes) || bytes.length < 1 || bytes.length > 64) {
+    throw new Error(`bad-args: ${what} must be 1..64 whole numbers 0..255`);
+  }
+  return bytes.map((value) => bounded(/** @type {number} */ (value), what, 255));
 }
 
 /**
@@ -50,6 +105,13 @@ export function createBenchIo(hooks = {}) {
   /** Every pin a write touched, with the value it must return to. */
   /** @type {Map<number, 0 | 1>} */
   const written = new Map();
+  /**
+   * The register each address was last told to read from. The register lives
+   * on the bus, not on the `i2c.read` op, so a read with none is a read of a
+   * device nobody addressed and is refused rather than guessed at.
+   * @type {Map<number, number>}
+   */
+  const registers = new Map();
 
   /** @param {number} pin @param {0 | 1} level */
   function writePin(pin, level) {
@@ -127,6 +189,54 @@ export function createBenchIo(hooks = {}) {
         const { device: _device, ...payload } = op.args ?? {};
         hooks.writeDevice(device, /** @type {Record<string, unknown>} */ (payload));
         return null;
+      }
+      case 'i2c.write': {
+        const args = op.args ?? {};
+        const at = i2cAddress(hooks, args.target, op.op);
+        const bytes = byteList(args.write, 'write');
+        if (!hooks.i2cWrite) throw new Error('unavailable: no i2c bus on this bench');
+        hooks.i2cWrite(at, bytes);
+        // The first byte is the register the next read starts from.
+        registers.set(at, bytes[0]);
+        return null;
+      }
+      case 'i2c.read': {
+        const args = op.args ?? {};
+        const at = i2cAddress(hooks, args.target, op.op);
+        const n = args.read;
+        if (!Number.isInteger(n) || /** @type {number} */ (n) < 1 || /** @type {number} */ (n) > 64) {
+          throw new Error('bad-args: read must be a whole number 1..64');
+        }
+        const reg = registers.get(at);
+        if (reg === undefined) {
+          throw new Error(`unavailable: address ${at} has no register to read from`);
+        }
+        if (!hooks.i2cRead) throw new Error('unavailable: no i2c bus on this bench');
+        const answer = await hooks.i2cRead(at, reg, /** @type {number} */ (n));
+        if (!Array.isArray(answer) || answer.length !== n
+          || !answer.every((byte) => Number.isInteger(byte) && byte >= 0 && byte <= 255)) {
+          throw new Error(`unavailable: i2c device at address ${at} did not answer ${n} bytes`);
+        }
+        return answer;
+      }
+      case 'adc.read': {
+        const resource = resourceNamed(hooks, op.args?.target);
+        if (!resource) {
+          throw new Error(`unavailable: adc.read target "${String(op.args?.target)}" is not declared`);
+        }
+        if (resource.kind !== 'adc') {
+          throw new Error(`unavailable: resource "${resource.name}" is not an adc input`);
+        }
+        if (!Number.isInteger(resource.gpio)) {
+          throw new Error(`unavailable: resource "${resource.name}" declares no adc gpio`);
+        }
+        const gpio = bounded(/** @type {number} */ (resource.gpio), `resource "${resource.name}" gpio`, 48);
+        if (!hooks.adcRead) throw new Error('unavailable: no adc input on this bench');
+        const millivolts = await hooks.adcRead(gpio);
+        if (typeof millivolts !== 'number' || !Number.isFinite(millivolts)) {
+          throw new Error(`unavailable: adc input on gpio ${gpio} did not answer millivolts`);
+        }
+        return millivolts;
       }
       default:
         throw new Error(`unavailable: op "${String(op?.op)}" is not on this bench`);

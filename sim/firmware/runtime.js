@@ -50,6 +50,7 @@ export function bootMode(intent = {}) {
  *   onReject?(reason: string): void,
  *   rejectText?: (reason: string) => string,
  *   onDevice?(msg: any): void,
+ *   onConfigure?(msg: any): void,
  *   onIo?(op: { op: string, args?: Record<string, unknown>, safe?: number, timeoutMs?: number }): Promise<unknown>,
  *   audio?: {
  *     attach(send: (pcm: Int16Array) => void): unknown,
@@ -156,6 +157,17 @@ export function createBoardRuntime(o) {
       },
       onMessage: (/** @type {any} */ msg) => {
         if (msg.type === 'cmd') { void answer(msg); return; }
+        // A protocol-3 bridge is told what it owns before its first op, and
+        // the brain refuses `cmd` until it says yes. The simulated body has
+        // nothing to refuse — it carries whatever the bench can answer — so it
+        // acks at once and keeps the table for its IO (addresses and pins).
+        if (msg.type === 'configure') {
+          // The yes goes first: a bench wiring fault must not leave the brain
+          // without the answer it gates every op on.
+          conn?.send({ type: 'configured', ok: true });
+          o.onConfigure?.(msg);
+          return;
+        }
         o.onDevice?.(msg);
       },
       onAudio: (/** @type {ArrayBuffer} */ bytes) => o.audio?.downlink(bytes),
