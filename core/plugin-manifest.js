@@ -22,6 +22,9 @@ const COMMAND_NAME = /^[a-z][a-z0-9_]*$/;
 /** The two directions a gpio pin may have. */
 const DIRECTIONS = new Set(['input', 'output']);
 
+/** The gains an adc input may be configured to. */
+const ADC_ATTEN = new Set(['0db', '2.5db', '6db', '11db']);
+
 /** Device drivers the runtime can answer today. A new driver is data here. */
 export const DEVICE_DRIVERS = /** @type {const} */ (['bme280', 'hc-sr04', 'tb6612fng', 'ws2812', 'sonar-servo', 'bme280-display']);
 
@@ -37,8 +40,9 @@ function isText(value) {
 
 /**
  * The resource table is the plugin's whole permission slip: a command may only
- * name a resource declared here. Part A settles only `gpio`, so any other kind
- * is refused by name (`resource "x" is not a gpio pin`) rather than guessed at.
+ * name a resource declared here. Three kinds are runnable: a `gpio` pin, an
+ * `i2c` device on a bus, and an `adc` input. An `i2c` resource names its bus
+ * pins and address, so a command can only reach the device the author declared.
  * @param {unknown} resources
  * @returns {string | null}
  */
@@ -106,8 +110,40 @@ export function resourcesProblem(resources) {
       }
       continue;
     }
+    if (resource.kind === 'i2c') {
+      for (const key of /** @type {const} */ (['sda', 'scl'])) {
+        const pin = resource[key];
+        if (!Number.isInteger(pin) || pin < 0 || pin > 48) {
+          return `i2c "${resource.name}" needs an ${key} gpio number`;
+        }
+      }
+      if (resource.sda === resource.scl) {
+        return `i2c "${resource.name}" needs different sda and scl`;
+      }
+      if (!Number.isInteger(resource.address) || resource.address < 0 || resource.address > 127) {
+        return `i2c "${resource.name}" needs an address 0..127`;
+      }
+      if (resource.speed !== undefined && (!Number.isInteger(resource.speed) || resource.speed <= 0)) {
+        return `i2c "${resource.name}" speed must be a positive whole number`;
+      }
+      // The name is checked again when the driver registry lands; at this stage
+      // a name is data, and a typo is a stage-2 problem rather than a bad shape.
+      if (resource.driver !== undefined && !isText(resource.driver)) {
+        return `i2c "${resource.name}" driver must be a name`;
+      }
+      continue;
+    }
+    if (resource.kind === 'adc') {
+      if (!Number.isInteger(resource.gpio) || resource.gpio < 0 || resource.gpio > 48) {
+        return `adc "${resource.name}" needs a gpio number`;
+      }
+      if (resource.atten !== undefined && !ADC_ATTEN.has(resource.atten)) {
+        return `adc "${resource.name}" atten must be one of ${[...ADC_ATTEN].join(', ')}`;
+      }
+      continue;
+    }
     if (resource.kind !== 'gpio') {
-      return `resource "${resource.name}" is not a gpio pin or a device`;
+      return `resource "${resource.name}" is not a gpio pin, an i2c device or an adc input`;
     }
     if (!Number.isInteger(resource.gpio)) return `resource "${resource.name}" has no gpio number`;
     if (!DIRECTIONS.has(resource.direction)) {
