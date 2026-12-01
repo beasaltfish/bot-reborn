@@ -62,12 +62,14 @@ export function framesForBody(body, { cache = new Map(), builtin = {}, log = con
   // source the author chose (`display.anims`, which is `anims` here), not the
   // body id: `resolveBody` replaces that with the character's own id, and
   // "no frames directory for a" names nothing the author can search for. The
-  // key is that source name, kept apart from a directory path so the two cache
-  // entries cannot answer for each other — and so two bodies following the
-  // same missing plugin share one line, while two different missing sources
-  // are each reported.
+  // key adds the body identity (`template`, the plugin's id), because two
+  // plugins may declare the same custom source name: each is its own missing
+  // directory, and neither may suppress the other's line. Two characters
+  // following one plugin still share their line, and the text names the source
+  // the author can search for.
   const what = anims || body?.template || body?.id || 'unnamed source';
-  const missingKey = `no-frames:${what}`;
+  const identity = body?.template ?? body?.id ?? 'unnamed body';
+  const missingKey = `no-frames:${identity}:${what}`;
   if (typeof dir !== 'string' || dir === '') {
     if (!cache.has(missingKey)) {
       log(`screen: no frames directory for ${what} — the screen will stay blank`);

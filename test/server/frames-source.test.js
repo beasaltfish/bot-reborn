@@ -6,7 +6,7 @@
 
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { loadPlugins } from '../../server/plugin-bodies.js';
@@ -104,13 +104,43 @@ test('a `frames` path that is a file is not recorded', (t) => {
   assert.equal(bodies['file-frames'].framesDir, undefined);
 });
 
-test('pet and tarot name built-in frames, so no directory is recorded', (t) => {
+test('a `frames` symlink is not recorded: the plugin may not point elsewhere', (t) => {
+  const root = tempPlugin({ id: 'linked-frames', frames: 'none' }, t);
+  // A directory exists, but outside the plugin's own folder.
+  const elsewhere = writeFrames(join(root, 'elsewhere'));
+  symlinkSync(elsewhere, join(root, 'linked-frames', 'frames'));
+  const { bodies, problems } = loadPlugins(root);
+  assert.deepEqual(problems, []);
+  assert.equal(bodies['linked-frames'].framesDir, undefined);
+});
+
+test('a built-in default still records the candidate directory beside the body', (t) => {
   for (const anims of ['pet', 'tarot']) {
     const root = tempPlugin({ id: `shows-${anims}`, anims, frames: 'ok' }, t);
     const { bodies, problems } = loadPlugins(root);
     assert.deepEqual(problems, []);
-    assert.equal(bodies[`shows-${anims}`].framesDir, undefined);
+    // The folder may be the target of a character's override to the plugin's
+    // own source, so it is recorded even while the default is a built-in.
+    assert.equal(bodies[`shows-${anims}`].framesDir, join(root, `shows-${anims}`, 'frames'));
+    // But the effective built-in source is never displaced by it.
+    const pet = new Map([['rest-lie', { fps: 8, loop: true, count: 1, bySize: new Map() }]]);
+    const builtin = { pet, tarot: /** @type {any} */ ({}) };
+    assert.equal(framesForBody(bodies[`shows-${anims}`], { builtin })?.kind, anims);
   }
+});
+
+test('a character may override a built-in plugin to that plugin’s own frames', (t) => {
+  const root = tempPlugin({ id: 'default-pet', anims: 'pet', frames: 'ok' }, t);
+  registerPlugins(loadPlugins(root).bodies);
+  t.after(() => registerPlugins({}));
+  // The plugin ships frames but draws the built-in dog by default. A character
+  // that changes only the effective anims must still find those frames: that
+  // is what the candidate directory recorded at load time is for.
+  const resolved = resolveBody('char-dog', { template: 'default-pet', display: { anims: 'default-pet' } });
+  assert.equal(resolved.framesDir, join(root, 'default-pet', 'frames'));
+  const got = framesForBody(resolved, { log: () => {} });
+  assert.equal(got?.kind, 'custom');
+  assert.ok(/** @type {any} */ (got?.frames).get('idle'));
 });
 
 test('a custom anims name with no frames directory leaves framesDir undefined', (t) => {
@@ -194,25 +224,30 @@ test('a custom name with no frames directory says so once and answers null', () 
   assert.equal(logged.length, 1, 'the second ask is answered from the cache');
 });
 
-test('a missing source is named and cached by its source, not the body id', () => {
+test('a missing source is keyed by body identity and source name', () => {
   // After `resolveBody`, `body.id` is the character's own id: a line "for a"
-  // names nothing the author can find. The source name is this log's subject,
-  // and the shared cache keys on it, so two characters following one missing
-  // plugin share a line while two different missing sources are each reported.
+  // names nothing the author can find. The source name is the log's subject,
+  // and the cache adds the plugin identity (`template`): two characters
+  // following one missing plugin share a line, while two plugins that declare
+  // the same custom name do not hide each other.
   /** @type {string[]} */ const logged = [];
   const cache = new Map();
   const log = (/** @type {string} */ line) => logged.push(line);
-  /** @param {string} id @param {string} anims */
-  const named = (id, anims) => ({ ...TEMPLATES.pet, id, display: { anims } });
+  /** @param {string} id @param {string} template @param {string} anims */
+  const named = (id, template, anims) => ({ ...TEMPLATES.pet, id, template, display: { anims } });
 
-  assert.equal(framesForBody(named('a', 'ghost-dog'), { cache, log }), null);
-  assert.equal(framesForBody(named('b', 'ghost-dog'), { cache, log }), null);
+  assert.equal(framesForBody(named('a', 'ghost-dog', 'ghost-dog'), { cache, log }), null);
+  assert.equal(framesForBody(named('b', 'ghost-dog', 'ghost-dog'), { cache, log }), null);
   assert.equal(logged.length, 1, 'one missing plugin is one line, whoever follows it');
   assert.match(logged[0], /no frames directory for ghost-dog/);
 
-  assert.equal(framesForBody(named('c', 'other-dog'), { cache, log }), null);
-  assert.equal(logged.length, 2, 'a different missing source is not hidden by the first');
-  assert.match(logged[1], /no frames directory for other-dog/);
+  assert.equal(framesForBody(named('c', 'other-dog', 'ghost-dog'), { cache, log }), null);
+  assert.equal(logged.length, 2, 'two plugins with the same source name each report');
+  assert.match(logged[1], /no frames directory for ghost-dog/);
+
+  assert.equal(framesForBody(named('d', 'third-dog', 'third-dog'), { cache, log }), null);
+  assert.equal(logged.length, 3, 'a different missing source is not hidden by the first');
+  assert.match(logged[2], /no frames directory for third-dog/);
 });
 
 test('a loader that throws costs the screen, not the robot', () => {

@@ -77,10 +77,11 @@ import { DEFAULT_PERSONA } from './persona.js';
  * A body also carries what a person reads and what the bench draws: `wiring` is
  * the manifest's pins made into a project, `note` is the sentence the workbench
  * shows about it. Both are optional — a template has no manifest to carry them.
- * `framesDir` is the absolute `frames/` directory a plugin body draws when
- * `display.anims` names its own source instead of `pet`/`tarot`; the loader
- * sets it when it finds that directory beside the `body.json` it read, so it
- * is never a manifest's path.
+ * `framesDir` is the absolute `frames/` directory beside the `body.json` a
+ * plugin was read from, recorded whenever that directory exists — even when the
+ * plugin's default `display.anims` is a built-in, so a character can override
+ * the source to the plugin's own frames. A built-in anims never consults it;
+ * the resolver uses it only for a custom source. It is never a manifest's path.
  * @typedef {{
  *   id: string,
  *   template?: string,

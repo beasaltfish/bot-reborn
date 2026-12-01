@@ -51,7 +51,14 @@ const server = createBrainServer({
   sfx: loadSfx(),
   earcons: renderEarcons(),
   // The dog is the same for every character, so it is loaded once (spec §7).
-  petFrames: loadPetFrames(fileURLToPath(new URL('./pet/frames', import.meta.url))),
+  // It is trusted repository art and bigger than the plugin cap (414 JPEGs),
+  // and it loads at boot rather than in a connection callback, so it gets a
+  // ceiling of its own while a plugin's frames keep the default budget.
+  petFrames: loadPetFrames(
+    fileURLToPath(new URL('./pet/frames', import.meta.url)),
+    undefined,
+    { maxFiles: 600 },
+  ),
   // Likewise the cards: the same deck for every tarot character.
   tarotFrames: loadTarotFrames(fileURLToPath(new URL('./tarot/cards', import.meta.url))),
   dev: DEV,
