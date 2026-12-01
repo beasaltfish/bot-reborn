@@ -54,6 +54,32 @@ rebuild the context from the diff.
   `body changed; re-pair` (`server/robot.js`). As with a module install, the
   body must be re-paired where relevant. On a real board a plugin body is
   still refused with `bridge` until the bridge app exists (item 1).
+- The Body tab's manifest editor is offered for every effective body, templates
+  included, and every save writes a **new** body through `/api/bodies/save`; a
+  field the form does not edit (constraints, display, behaviors, the note)
+  travels back as it came in. A template has no manifest of its own, so its
+  `parts` are derived from its ways' non-optional `needs` as simulator ids
+  (`board`→`esp32`, `mic`→`inmp441`, `amp`→`max98357a`, `screen`→`ssd1306`,
+  `toy`→`toy`, `wand`→`mpu6050`; `ftdi` and `phone` have no bench part). The
+  hidden `dry-run` derives none, so its Save is disabled with a reason. After a
+  save the page re-reads `/api/bodies`, switches the character to the new id
+  (with `template: id`, and `tools`/`triggers`/`display`/`extraConstraints`
+  cleared), and says the body must pair again.
+- The editor's hardware rows cover `gpio` (pin 0..48, direction, and a safe
+  level for an output), `i2c` (sda/scl 0..48, address 0..127, optional speed)
+  and `adc` (pin, optional attenuation); Add picks a kind and Remove deletes
+  the row. A new row avoids the `esp32-s3-bot-reborn` profile's reserved pins,
+  an ADC takes a pin from its `adcPins`, and i2c prefers the profile's first
+  bus (GPIO1/2). Changing a gpio pin moves its `esp:GPIO<n>` wire; moving an
+  i2c or adc pin does not rewrite a wire (a shared bus, or a line the table
+  must not guess), so the save is refused until that wire is edited in
+  `body.json`. Removing a row drops only the wires that row alone needed; a
+  shared bus stays wired. The page runs the loader's
+  `normalizeManifest`/`manifestProblem` before the POST, so most refusals are a
+  sentence without a round trip; the server still decides.
+- Still read-only in this slice: a body's `tools.commands` and `tools.triggers`.
+  The Actions editor remains the tools editor, and `device` resource rows are
+  kept as they came in rather than edited here.
 - Stage 3a's brain and simulator work is done. A manifest may declare `i2c` and
   `adc` resources (Task 1); `core/drivers/` is a closed decoder registry whose
   first driver is `bme280`, two reads or three with the humidity calibration
