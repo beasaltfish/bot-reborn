@@ -13,7 +13,7 @@
 // Above them sits the module panel: a module is a body this repository ships,
 // so it is installed and its example actions adopted in one step rather than
 // retyped — see `core/body-switch.js` for the write that step makes.
-import { useEffect, useState, type MouseEvent } from 'react';
+import { useEffect, useState } from 'react';
 import { TEMPLATES, bodyById, bodyProblem, labelOf, pluginBodies, resolveBody } from '../../core/bodies.js';
 import { ActionsEditor } from './ActionsEditor';
 import { BodyDiagram } from './BodyDiagram';
@@ -44,17 +44,13 @@ const strings = (value: unknown): string[] => (
   Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === 'string') : []
 );
 
-/** The confirmation, singular when it is one: the table carries the plural. */
-const confirmCopy = (n: number) => (
-  n === 1 ? t('confirmExampleOne') : t('confirmExamples').replace('{n}', String(n))
+/** A count line, singular at one: the tables carry the plural. */
+const counted = (n: number, one: Key, many: Key) => (
+  n === 1 ? t(one) : t(many).replace('{n}', String(n))
 );
 
-/** A card's controls sit beside its label; a click on their spacing must not
- * reach the label and pick the body. */
-const keepCard = (event: MouseEvent<HTMLElement>) => {
-  event.preventDefault();
-  event.stopPropagation();
-};
+/** The confirmation, singular when it is one. */
+const confirmCopy = (n: number) => counted(n, 'confirmExampleOne', 'confirmExamples');
 
 /** One module as `/api/modules` lists it: enough for a card and the adopt step. */
 interface Module {
@@ -366,7 +362,7 @@ export function BodyTab({ detail, update }: { detail: Detail; update(p: Patch): 
             <div key={m.id} className="module-card">
               <strong>{lang === 'zh' ? m.label.zh : m.label.en}</strong>
               <span className="caps">{m.parts.join(' · ')}</span>
-              <span className="hint">{t('moduleExamples').replace('{n}', String(m.examples.length))}</span>
+              <span className="hint">{counted(m.examples.length, 'moduleExampleOne', 'moduleExamples')}</span>
               {m.commands.length > 0 && (
                 <span className="hint">{t('moduleCommands').replace('{n}', String(m.commands.length))}</span>
               )}
@@ -407,16 +403,18 @@ export function BodyTab({ detail, update }: { detail: Detail; update(p: Patch): 
               )}
             </div>
           ))}
-          {failure !== null && (
-            <p className="error" role="alert">
-              {failure.refresh
-                ? t('moduleRefreshFailed')
-                : failure.text.trim() === ''
-                  ? t('moduleInstallFailed')
-                  : `${t('moduleInstallFailed')} ${failure.text}`}
-            </p>
-          )}
         </section>
+      )}
+      {/* Outside the module panel: a plugin card asks for the same refresh, and
+          a page with no modules still needs to be told it failed. */}
+      {failure !== null && (
+        <p className="error" role="alert">
+          {failure.refresh
+            ? t('moduleRefreshFailed')
+            : failure.text.trim() === ''
+              ? t('moduleInstallFailed')
+              : `${t('moduleInstallFailed')} ${failure.text}`}
+        </p>
       )}
       {/* Under both panels: a refusal or a dropped action is about the body as
           a whole, whether it came from a card above or the module panel. */}
@@ -430,10 +428,10 @@ export function BodyTab({ detail, update }: { detail: Detail; update(p: Patch): 
         {shown.map((b) => {
           return (
             <div key={b.id} className="body-card" data-selected={b.id === chosen}>
-              {/* The card's own box is not a label: a card's controls (a
-                  plugin's example buttons) live beside this one, so they are
-                  not part of the radio's accessible name. `display: contents`
-                  keeps the card's grid exactly as it was. */}
+              {/* The card's own box is drawn, not labelled: the label is the
+                  padded grid inside it, and a card's controls (a plugin's
+                  example buttons) sit beside the label, outside the radio's
+                  accessible name. */}
               <label className="body-card-main">
                 <input
                   type="radio" name="body" value={b.id} aria-label={labelOf(b, lang)}
@@ -483,10 +481,9 @@ export function BodyTab({ detail, update }: { detail: Detail; update(p: Patch): 
                 </span>
               </label>
               {/* Beside the label, not in it: the card's controls must not be
-                  part of the radio's name, and a near-miss in the wrapper's gap
-                  must not pick the body either. */}
+                  part of the radio's name. */}
               {p.examples.length > 0 && (
-                <span className="toggle" onClick={keepCard}>
+                <span className="toggle">
                   <button
                     type="button" disabled={installing !== null}
                     onClick={() => addExamples({ id: p.id, examples: p.examples, openedBy: 'plugin' })}
@@ -496,11 +493,14 @@ export function BodyTab({ detail, update }: { detail: Detail; update(p: Patch): 
                 </span>
               )}
               {pendingExamples?.id === p.id && pendingExamples.openedBy === 'plugin' && (
-                <span className="toggle" onClick={keepCard}>
+                <span className="toggle">
                   <button type="button" onClick={() => adopt(p.id, pendingExamples.examples)}>
                     {confirmCopy(pendingExamples.examples.length)}
                   </button>
-                  <button type="button" className="secondary" onClick={() => adopt(p.id, [])}>
+                  {/* Cancel on a plugin card is the word it is: the question
+                      closes and nothing is written. A module card's cancel is
+                      its install step and keeps `adopt(id, [])`. */}
+                  <button type="button" className="secondary" onClick={() => setPendingExamples(null)}>
                     {t('cancel')}
                   </button>
                 </span>
