@@ -57,8 +57,9 @@ rebuild the context from the diff.
 - [ ] `bridge_io_release` on `on_lost` / unplug.
 - [ ] Device drivers for the four device ops: `bme280`, `hc-sr04`,
       `tb6612fng`, `ws2812`, plus the composed `sonar-servo` and
-      `bme280-display`. None of these are in `bridge_io` yet; `device.sample`,
-      `device.measure` and `device.write` are simulator-only.
+      `bme280-display`. These are **stage 4**, not 3b; none are in `bridge_io`
+      yet, and `device.sample`, `device.measure` and `device.write` are
+      simulator-only.
 - [ ] Firmware release/packaging for the bridge image, and the admin's board
       setup path to flash it (today it flashes `body.bin`).
 
@@ -76,10 +77,11 @@ rebuild the context from the diff.
 
 ### 3. Known simulator gaps
 
-- [ ] The live workbench builds its i2c bus and ADC table empty, so an
-      `i2c.*`/`adc.read` op in a live session refuses by address or name. The
-      fixture bus (`sim/bus.js`) and the bench IO answer in tests; a board-less
-      bench needs a way to give a project's devices their fixtures.
+- [ ] The live fixture is deliberately one fixed BME280 sample and a constant
+      ADC reading (`sim/live-bus.js`), not a sensor model: the part panel's
+      environment sliders do not reach an `i2c.read` session yet. A bridge that
+      wants live readings must enable a BME280 measurement; the fixture always
+      has a fresh one.
 - [ ] `device.write` payloads are not schema-checked per driver; a malformed
       motor/strip payload reaches the model and is defaulted there. Add a
       driver payload contract if these become character-facing.

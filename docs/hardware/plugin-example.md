@@ -8,9 +8,11 @@ ignored.
 **A plugin is simulator-only for now.** The workbench answers `pin.write` and
 `pin.read` and carries `i2c.read`, `i2c.write` and `adc.read` to its fixture
 bus; `pwm` is expanded by the brain but has no pulse model on the bench yet.
-The bench's i2c devices and ADC inputs are fixtures (`sim/bus.js`), not
-sensors: an address or input nobody declared is refused rather than answered
-with zeros. On the firmware side the
+The bench's i2c devices and ADC inputs are fixtures (`sim/bus.js`,
+`sim/live-bus.js`), not sensors: a placed BME280 gives a fixed plausible sample
+on the declared pins, and an ADC input a constant; an address, pin or input
+nobody declared is refused rather than answered with zeros. The `device.*` ops
+and their drivers are stage 4, beyond this bridge work. On the firmware side the
 protocol 3 contract exists and is host-tested for pins: `body_logic` parses
 `cmd` and writes `result`, and `bridge_io` keeps the pin allowlist and restores
 each output's `safe` (`test_proto`, `test_bridge_io`, `test_bridge_loop`).
@@ -103,8 +105,8 @@ from an action of your own.
   live **on the resource, never on an op**: a command names the resource by
   `target`, and the loader refuses an op that also carries `address` or `pin`.
   A `device` resource is the older semantic kind for the `device.*` ops; those
-  stay simulator-only, so a hand-written plugin should reach hardware through
-  `gpio`, `i2c` and `adc`.
+  and their drivers are **stage 4**, not part of this bridge work, so a
+  hand-written plugin should reach hardware through `gpio`, `i2c` and `adc`.
 - `tools.commands` are named IO programs. `args` is the schema of the values the
   caller supplies, `timeoutMs` is required (1–5000 ms), and `run` holds the ops
   in order. `$angle` (any other `$name`) is replaced by that argument, and the
@@ -226,6 +228,11 @@ names the driver, so all three reads reach `bme280` and the tool result is
 inventing one. Leave `driver` off entirely and the model gets the three raw
 byte lists — honest, but not something it can answer with.
 
+A real BME280 must be put into forced or normal measurement mode first: until
+it is, the data registers read `0x80000` and the driver refuses the sample
+("no measurement; enable measurement") instead of reporting a reset chip as
+weather. The workbench fixture always has a fresh sample.
+
 An `adc` input is simpler: the resource names the pin and its gain, and the
 command returns millivolts.
 
@@ -249,12 +256,13 @@ command returns millivolts.
   one, and a returning i2c/adc command all work — reads and the bus only on the
   workbench, which is the only body that answers `cmd` today.
 - On the workbench, `pin.write` and `pin.read` answer, and the i2c/adc ops are
-  carried as far as `sim/bus.js`. The live bench builds that bus with no
-  fixture, so an i2c or adc read refuses by address or name until one is
-  registered; the tests do register devices and inputs. A fixture's readings
-  are the bench's, not a sensor's. `pwm` is expanded by the brain (a map
-  included) but the bench has no pulse model, so it answers `unavailable`; this
-  example loads and appears, and `point` does not move the servo.
+  carried as far as the live fixture bus (`sim/live-bus.js`): a placed BME280 on
+  the declared pins answers the three bursts, and a declared adc input answers
+  a constant. A target or address with no placed part still refuses. A
+  fixture's readings are the bench's, not a sensor's. `pwm` is expanded by the
+  brain (a map included) but the bench has no pulse model, so it answers
+  `unavailable`; this example loads and appears, and `point` does not move the
+  servo.
 - A protocol-3 body is sent `configure` (its capabilities, channels and
   resources) before any op, and the brain gates `cmd` on `configured {ok:true}`.
   The workbench acks it; a bridge that never does receives no ops.

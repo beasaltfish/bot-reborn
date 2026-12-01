@@ -137,7 +137,8 @@ permission slip. Four kinds are accepted:
   `0db`, `2.5db`, `6db`, `11db`.
 - `device`: a semantic device (`bme280`, `hc-sr04`, `tb6612fng`, `ws2812`, plus
   the composed `sonar-servo`/`bme280-display`) for the `device.*` ops. These
-  remain simulator-only; the bridge app in 3b is where they become hardware.
+  remain simulator-only and are **stage 4**, beyond the stage-3 bridge work; a
+  hand-written plugin reaches hardware through `gpio`, `i2c` and `adc`.
 
 **The address and the pins live on the resource, never on an op.** The ops
 `i2c.read` (`{ target, read }`), `i2c.write` (`{ target, write }`) and
@@ -194,15 +195,15 @@ The shared C vectors in `firmware/test/brain-messages.json` do not carry
 `configure`/`configured` yet, because the ESP32 parser is unchanged in stage
 3a; the JS cases in `test/protocol-bridge.test.js` cover them until 3b.
 
-The simulator answers both: the board runtime (`sim/firmware/runtime.js`) acks
-`configure`, `sim/main.js` stores the table it carried, `sim/bus.js` is a
-fixture bus by address plus named ADC inputs, and `sim/bench-io.js` resolves a
-`target` against that table before asking the bus. A device that is not at that
-address answers `unavailable`, never zeros, and an ADC input reads back the
-millivolts it was given; an undeclared input or
-address is refused the same way. The live workbench builds its bus with no
-fixture, so an i2c/adc op in a live session refuses by name or address today;
-the tests register one. The fake bus and the real path share `core/drivers`, so
+The simulator answers both: the board runtime (`sim/firmware/runtime.js`)
+installs the table and then acks `configure`, `sim/main.js` stores the table it
+carried, `sim/bus.js` is a fixture bus keyed by `(sda, scl, address)` plus
+named ADC inputs, and `sim/bench-io.js` resolves a `target` against that table
+before asking the bus. `sim/live-bus.js` gives a live session the smallest
+fixture: a placed BME280 on the declared pins answers one fixed sample, and
+every declared ADC input a constant. A device that is not at that endpoint
+answers `unavailable`, never zeros, and an undeclared input or address is
+refused the same way. The fake bus and the real path share `core/drivers`, so
 the bench and a bridge cannot decode the same bytes two different ways.
 
 ### Demos are bodies
