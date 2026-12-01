@@ -6,13 +6,18 @@ A body plugin is a body the brain reads from disk: one directory per body under
 ignored.
 
 **A plugin is simulator-only for now.** The workbench answers `pin.write` and
-`pin.read`; `pwm` is expanded by the brain but has no pulse model on the bench
-yet. On the firmware side the protocol 3 contract exists and is host-tested:
-`body_logic` parses `cmd` and writes `result`, and `bridge_io` keeps the pin
-allowlist and restores each output's `safe` (`test_proto`, `test_bridge_io`,
-`test_bridge_loop`). What is missing is the ESP-IDF bridge app that carries
-those calls to `driver/gpio.h`, so the shipped body firmware still speaks
-protocol 2 and the brain turns a plugin body away from it with `bridge`.
+`pin.read` and carries `i2c.read`, `i2c.write` and `adc.read` to its fixture
+bus; `pwm` is expanded by the brain but has no pulse model on the bench yet.
+The bench's i2c devices and ADC inputs are fixtures (`sim/bus.js`), not
+sensors: an address or input nobody declared is refused rather than answered
+with zeros. On the firmware side the
+protocol 3 contract exists and is host-tested for pins: `body_logic` parses
+`cmd` and writes `result`, and `bridge_io` keeps the pin allowlist and restores
+each output's `safe` (`test_proto`, `test_bridge_io`, `test_bridge_loop`).
+What is missing is the ESP-IDF bridge app that carries those calls to
+`driver/gpio.h` and executes the i2c/adc ops in C, so the shipped body firmware
+still speaks protocol 2 and the brain turns a plugin body away from it with
+`bridge`.
 
 ## Install
 
@@ -82,19 +87,33 @@ from an action of your own.
   (`audio-in`, `audio-out`, `screen`). The three default to the voice-only
   template when the file names none, and a file that names capabilities but no
   channels gets the channels those capabilities imply. `resources` is the
-  permission slip: the only pins a command may name. Only `kind: "gpio"` is
-  runnable. `direction` is `input` or `output`; an output also needs `safe`, the
-  level (0 or 1) the pin returns to when the body disconnects. `i2c` and `adc`
-  resources are refused **at load**: the loader says
-  `resource "x" is not a gpio pin`, because only gpio is runnable here and their
-  contract is not settled.
+  permission slip: the only hardware a command may name. Three kinds are
+  runnable, and each carries its own address and pins:
+
+  | kind | fields | used by |
+  | --- | --- | --- |
+  | `gpio` | `name`, `gpio` 0–48, `direction`, `safe` (outputs) | `pin.write`, `pin.read`, `pwm` |
+  | `i2c` | `name`, `sda`, `scl`, `address` 0–127, optional `speed`, optional `driver` | `i2c.write`, `i2c.read` |
+  | `adc` | `name`, `gpio` 0–48, optional `atten` (`0db`, `2.5db`, `6db`, `11db`) | `adc.read` |
+
+  `direction` is `input` or `output`; an output also needs `safe`, the level
+  (0 or 1) the pin returns to when the body disconnects. An `i2c` resource needs
+  different `sda` and `scl` pins; its `driver` names a brain-side decoder
+  (`bme280` today) and must be one the brain knows. The address and the pins
+  live **on the resource, never on an op**: a command names the resource by
+  `target`, and the loader refuses an op that also carries `address` or `pin`.
+  A `device` resource is the older semantic kind for the `device.*` ops; those
+  stay simulator-only, so a hand-written plugin should reach hardware through
+  `gpio`, `i2c` and `adc`.
 - `tools.commands` are named IO programs. `args` is the schema of the values the
   caller supplies, `timeoutMs` is required (1–5000 ms), and `run` holds the ops
   in order. `$angle` (any other `$name`) is replaced by that argument, and the
   substituted value is checked against `args` before any op is built. A `pwm`
   step may carry one linear `map`, whose output is clamped to its `to` range. A
-  command that ends in a read must also say `"returns": true`, and then it has
-  exactly one read, last — that value is what the model reads back.
+  command that ends in a read must also say `"returns": true`; it then has **at
+  least one read and ends on a read**. The last read is what the model reads
+  back; earlier reads are data for it (a driver's calibration blocks), and with
+  no driver the model gets the list of all the reads.
 - `tools.examples` are the model's tools: the action list the character may
   adopt at install. `tools.triggers` maps a physical event (`shake`, `button`)
   to one of those actions.
@@ -113,10 +132,10 @@ from an action of your own.
 | --- | --- | --- | --- |
 | `pin.write` | `pin`, `level` | a gpio output | `level` is `0`, `1`, or `$argument` resolving to one of those. The op carries the output's `safe`. |
 | `pin.read` | `pin` | a gpio input | one level, `0` or `1`. |
-| `pwm` | `pin`, `value`, optional `map: { from: [a, b], to: [c, d] }` | a gpio output | `value` is a finite number or `$argument`; with a map the result is `us`, clamped to the `to` range. The bench answers `unavailable` — no pulse model yet. |
-| `i2c.write` | — | an `i2c` resource | refused at load: the i2c contract is not settled. |
-| `i2c.read` | — | an `i2c` resource | refused at load, same reason. |
-| `adc.read` | — | an `adc` resource | refused at load, same reason. |
+| `pwm` | `pin`, `value`, optional `map: { from: [a, b], to: [c, d] }` | a gpio output | `value` is a finite number or `$argument`; with a map the result is `us`, clamped to the `to` range. The op carries the output's `safe`. The bench answers `unavailable` — no pulse model yet. |
+| `i2c.write` | `target`, `write`: 1–64 bytes | an `i2c` resource | writes `[register, ...data]`; the first byte becomes the register the next read starts from. No `safe`: a bus write is not a level to restore. |
+| `i2c.read` | `target`, `read`: 1–64 | an `i2c` resource | reads that many bytes from the register the last `i2c.write` to this device set. A program that reads without writing first is refused at load. |
+| `adc.read` | `target` | an `adc` resource | one raw reading, in millivolts on the bench. The gain (`atten`) is the resource's. |
 | `device.sample` | `device` | a `device` resource with a known driver | returns the driver's telemetry; `bme280`, `hc-sr04` and `sonar-servo` today. A real board needs the bridge's driver. |
 | `device.measure` | `device` | an input or composed device | triggers a reading; the sonar, and the composed `sonar-servo`/`bme280-display` refresh. A behavior can call it on a timer. |
 | `device.write` | `device`, driver payload | an output device | writes a motor command or a strip frame; `tb6612fng` and `ws2812` today. |
@@ -167,20 +186,83 @@ An action `{ "run": [{ "command": "is_pressed" }], "returns": true }` then gets
 same path a tarot body's `draw_card` takes. A read that fails (a timeout, a body
 that refuses the op) is text the model reads, not a failed turn.
 
+### An i2c sensor
+
+An `i2c` resource names its bus pins, its address and — optionally — a driver.
+A BME280 on the default address is `0x76` (118), and its driver turns the raw
+reads into a reading:
+
+```json
+{ "kind": "i2c", "name": "env", "sda": 21, "scl": 22, "address": 118, "driver": "bme280" }
+```
+
+The register is chosen by a write, not carried by the read: each `i2c.write`
+sends the register as its first byte, then `i2c.read` takes that many bytes
+back. A whole BME280 sample is three
+reads, because its humidity calibration is not next to the temperature and
+pressure one:
+
+```json
+{
+  "name": "read_environment",
+  "args": { "type": "object", "properties": {} },
+  "timeoutMs": 500,
+  "returns": true,
+  "run": [
+    { "op": "i2c.write", "args": { "target": "env", "write": [136] } },
+    { "op": "i2c.read", "args": { "target": "env", "read": 26 } },
+    { "op": "i2c.write", "args": { "target": "env", "write": [225] } },
+    { "op": "i2c.read", "args": { "target": "env", "read": 7 } },
+    { "op": "i2c.write", "args": { "target": "env", "write": [247] } },
+    { "op": "i2c.read", "args": { "target": "env", "read": 8 } }
+  ]
+}
+```
+
+`136`, `225` and `247` are `0x88`, `0xE1` and `0xF7`. The last read's resource
+names the driver, so all three reads reach `bme280` and the tool result is
+`{ "temperatureC": 21.4, "pressureHpa": 1008.2, "humidityPct": 46.1 }`. Drop the
+`0xE1` pair and the same driver returns `humidityPct: null` rather than
+inventing one. Leave `driver` off entirely and the model gets the three raw
+byte lists — honest, but not something it can answer with.
+
+An `adc` input is simpler: the resource names the pin and its gain, and the
+command returns millivolts.
+
+```json
+{ "kind": "adc", "name": "light", "gpio": 34, "atten": "11db" }
+```
+
+```json
+{
+  "name": "read_light",
+  "args": { "type": "object", "properties": {} },
+  "timeoutMs": 100,
+  "returns": true,
+  "run": [{ "op": "adc.read", "args": { "target": "light" } }]
+}
+```
+
 ## What runs today
 
-- The loader, the admin card, an action that writes a pin, and an action that
-  reads one all work — the read only on the workbench, which is the only body
-  that answers `cmd` today.
-- On the workbench, `pin.write` and `pin.read` answer. `pwm` is expanded by the
-  brain (a map included) but the bench has no pulse model, so it answers
-  `unavailable`; this example loads and appears, and `point` does not move the
-  servo. `i2c.*` and `adc.read` never get that far: a manifest that declares an
-  `i2c`/`adc` resource is refused at load.
+- The loader, the admin card, an action that writes a pin, an action that reads
+  one, and a returning i2c/adc command all work — reads and the bus only on the
+  workbench, which is the only body that answers `cmd` today.
+- On the workbench, `pin.write` and `pin.read` answer, and the i2c/adc ops are
+  carried as far as `sim/bus.js`. The live bench builds that bus with no
+  fixture, so an i2c or adc read refuses by address or name until one is
+  registered; the tests do register devices and inputs. A fixture's readings
+  are the bench's, not a sensor's. `pwm` is expanded by the brain (a map
+  included) but the bench has no pulse model, so it answers `unavailable`; this
+  example loads and appears, and `point` does not move the servo.
+- A protocol-3 body is sent `configure` (its capabilities, channels and
+  resources) before any op, and the brain gates `cmd` on `configured {ok:true}`.
+  The workbench acks it; a bridge that never does receives no ops.
 - No shipped board runs plugins. The C side of protocol 3 (parse `cmd`, write
   `result`, the pin allowlist and `safe`) is host-tested, but the ESP-IDF bridge
-  app that uses it is not built; the body firmware still speaks protocol 2 and
-  the brain rejects a plugin body over it with `bridge`.
+  app that uses it is not built; it also has no C implementation of
+  `configure` or of the i2c/adc ops yet. The body firmware still speaks protocol
+  2 and the brain rejects a plugin body over it with `bridge`.
 
 A refused plugin is one line in the brain's log at startup:
 `plugin <directory>: <what is wrong>`.

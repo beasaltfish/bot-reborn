@@ -65,8 +65,9 @@ Four layers; only the last two are a person's to write.
   `core/io-program.js`). One op is one wire message, never a sequence. A
   `device` op names a resource with a known driver (`bme280`, `hc-sr04`,
   `tb6612fng`, `ws2812` today): `sample` returns telemetry, `measure` triggers a
-  reading, `write` sends an actuator payload. Raw `i2c`/`adc` resources are
-  still refused at load rather than guessed at.
+  reading, `write` sends an actuator payload. The raw `i2c`/`adc` ops are
+  runnable too: they name a resource, and its address, bus pins and gain live
+  on the resource (see “Resources, drivers and the configure handshake”).
 - **Verbs** are the closed set of five things a body can be told to do as a
   whole: `drive`, `halt`, `voice`, `pose`, `draw` (`core/verbs.js`). Each one
   names the capability it needs (`needs`), the arguments it takes, and the
@@ -77,7 +78,7 @@ Four layers; only the last two are a person's to write.
   call. `commandProblem` checks one once at load; `expandCommand` turns one call
   into the ops to send, after checking the substituted values against the
   command's own schema. A command that ends in a read says `returns: true`, and
-  that is the single value it hands back.
+  hands back the last read's value; any reads before it are its data.
 - **Actions** are the model's vocabulary: a name, the `say` text that teaches
   when to call it, an optional args schema, and a `run` program of verb steps
   and command steps (`core/actions.js` checks the shape; `expand` fills an
@@ -111,7 +112,86 @@ in the log, never a reason not to start. The format and an example are in
 [`docs/hardware/plugin-example.md`](hardware/plugin-example.md); a plugin is
 **simulator-only** until the bridge firmware exists.
 
-`bodyProblem()` in the same file is the single check on any body, template or
+### Resources, drivers and the configure handshake
+
+A resource is the only hardware a command may name, and the table is the whole
+permission slip. Four kinds are accepted:
+
+- `gpio`: `{ kind, name, gpio, direction, safe? }` — a plain pin. `safe` is the
+  level (0 or 1) an output returns to on disconnect.
+- `i2c`: `{ kind, name, sda, scl, address, speed?, driver? }` — a device on a
+  bus. `address` is 0..127, `sda !== scl`, and `driver` is optional.
+- `adc`: `{ kind, name, gpio, atten? }` — an input pin, with a gain from
+  `0db`, `2.5db`, `6db`, `11db`.
+- `device`: a semantic device (`bme280`, `hc-sr04`, `tb6612fng`, `ws2812`, plus
+  the composed `sonar-servo`/`bme280-display`) for the `device.*` ops. These
+  remain simulator-only; the bridge app in 3b is where they become hardware.
+
+**The address and the pins live on the resource, never on an op.** The ops
+`i2c.read` (`{ target, read }`), `i2c.write` (`{ target, write }`) and
+`adc.read` (`{ target }`) carry only the resource's name; `read` is 1..64
+bytes, `write` is 1..64 whole bytes 0..255. `core/plugin-manifest.js` refuses a
+manifest whose i2c address or pins are malformed, `core/io-program.js` refuses
+an op that carries `address` or `pin`, and `core/protocol.js` refuses the same
+op on the wire. A name that was never declared is refused at load and by the
+bench; a bridge will hold the same table `configure` gave it.
+`i2c.read` has no register argument: the register pointer is what the preceding
+`i2c.write` to that device set, so a program that reads must write first.
+
+The **driver registry** is `core/drivers/index.js`: a closed table of decoders
+(`DRIVERS`, `bme280` today) that turns a returning program's raw read values
+into a value the model can use. An `i2c` resource may name one; the loader
+refuses a name the registry does not have, so a manifest cannot point at a
+decoder that does not exist. `expandCommand` puts the name on the returning io
+step as `decode`; the brain strips it before the wire and decodes the values
+the body sends back. Without a driver the model gets the list of raw reads,
+which is honest rather than guessed.
+
+`bme280` is the first decoder and sets the shape a device driver has to fit.
+Its program is either two reads — the 26-byte temperature/pressure calibration
+at register `0x88`, then the 8-byte data burst at `0xF7` — or three, with the
+7-byte humidity calibration at `0xE1` between them, because the two calibration
+blocks are not contiguous on the chip. The two-read form reports
+`{ temperatureC, pressureHpa, humidityPct: null }`: a humidity reading computed
+without H2..H6 would be invented. The three-read form fills `humidityPct`.
+Calibration fields are little-endian; a wrong block length is refused with a
+sentence, not decoded partially.
+
+A command with `"returns": true` must have **at least one read and end on a
+read** — that is its answer; earlier reads are the data the driver or the model
+reads with it. A trailing read without `returns` is refused, because its value
+would be silently dropped.
+
+A protocol-3 body is told what it owns before it is sent any op. Right after
+`hello` the brain sends one `configure`:
+
+```json
+{ "type": "configure", "capabilities": ["hear"], "channels": ["audio-in"],
+  "resources": [{ "kind": "i2c", "name": "env", "sda": 21, "scl": 22, "address": 118 }] }
+```
+
+`driver` and `part` are stripped: they are the brain's and the simulator's to
+read, not the bridge's. The shapes are flat arrays and flat objects, so a
+microcontroller can walk them without allocating. The body answers
+`{ "type": "configured", "ok": true }`, or `ok: false` with a phrase the brain
+logs once and does not retry. **Only `ok: true` opens the gate**: before it
+arrives an op is refused with `bridge is not configured`, and the turn's trace
+says so. A protocol-2 body never sees a `configure` and is ready as before.
+The shared C vectors in `firmware/test/brain-messages.json` do not carry
+`configure`/`configured` yet, because the ESP32 parser is unchanged in stage
+3a; the JS cases in `test/protocol-bridge.test.js` cover them until 3b.
+
+The simulator answers both: `sim/main.js` acks `configure` and keeps the
+resource table, `sim/bus.js` is a fixture bus by address plus named ADC inputs,
+and `sim/bench-io.js` resolves a `target` against that table before asking the
+bus. A device that is not at that address answers `unavailable`, never zeros,
+and an ADC input reads back the millivolts it was given; an undeclared input or
+address is refused the same way. The live workbench builds its bus with no
+fixture, so an i2c/adc op in a live session refuses by name or address today;
+the tests register one. The fake bus and the real path share `core/drivers`, so
+the bench and a bridge cannot decode the same bytes two different ways.
+
+`bodyProblem()` (`core/bodies.js`) is the single check on any body, template or
 hand-written: it refuses an action that needs a capability the body lacks, a
 trigger naming an action that is not there, a capability with no matching
 channel, a malformed constraints list, and a body that both poses and draws (one

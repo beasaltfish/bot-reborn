@@ -76,6 +76,84 @@ const FROM_BODY = {
     && (m.error === undefined || typeof m.error === 'string'),
 };
 
+/**
+ * A whole number in a closed range. The wire has no other kind of number: a
+ * fractional pin, byte or length is a body's guess at the hardware, not a value.
+ * @param {any} value
+ * @param {number} low
+ * @param {number} high
+ */
+function wholeBetween(value, low, high) {
+  return Number.isInteger(value) && value >= low && value <= high;
+}
+
+/**
+ * An i2c/adc op names its resource; the address and the pins live there.
+ * @param {any} value
+ */
+function namesResource(value) {
+  return typeof value === 'string' && value !== '';
+}
+
+/**
+ * An i2c/adc op that also carries an address or a pin is reaching for hardware
+ * its manifest never declared, so it is refused here as the loader refuses it.
+ * @param {any} args
+ */
+function noAddressOrPin(args) {
+  return args.address === undefined && args.pin === undefined;
+}
+
+/**
+ * 1..64 whole bytes, the same bound the loader and the bench keep.
+ * @param {any} value
+ */
+function isByteList(value) {
+  return Array.isArray(value) && value.length >= 1 && value.length <= 64
+    && value.every((byte) => wholeBetween(byte, 0, 255));
+}
+
+/**
+ * The level a write returns to on disconnect. A write without one cannot be
+ * revoked, and `2` is not a level; both are refused, as on the bench.
+ * @param {any} m
+ */
+function hasSafe(m) {
+  return m.safe === 0 || m.safe === 1;
+}
+
+/**
+ * One `cmd`'s arguments, judged by the op that names them. Six shapes reach a
+ * bridge: `pin.write`/`pin.read`, `pwm` (already mapped to `us` by the brain),
+ * and `i2c.read`/`i2c.write`/`adc.read`, which name a resource and carry no
+ * address or pin. The `device.*` ops stay simulator-only in stage 3a, so they
+ * are not part of this wire yet.
+ * @param {any} m
+ */
+function cmdArgsOk(m) {
+  const args = m.args;
+  if (typeof args !== 'object' || args === null || Array.isArray(args)) return false;
+  switch (m.op) {
+    case 'pin.write':
+      return wholeBetween(args.pin, 0, 48)
+        && (args.level === 0 || args.level === 1) && hasSafe(m);
+    case 'pin.read':
+      return wholeBetween(args.pin, 0, 48);
+    case 'pwm':
+      return wholeBetween(args.pin, 0, 48)
+        && typeof args.us === 'number' && Number.isFinite(args.us) && args.us >= 0
+        && hasSafe(m);
+    case 'i2c.read':
+      return noAddressOrPin(args) && namesResource(args.target) && wholeBetween(args.read, 1, 64);
+    case 'i2c.write':
+      return noAddressOrPin(args) && namesResource(args.target) && isByteList(args.write);
+    case 'adc.read':
+      return noAddressOrPin(args) && namesResource(args.target);
+    default:
+      return false;
+  }
+}
+
 /** @type {Record<string, (m: any) => boolean>} */
 const FROM_BRAIN = {
   welcome: () => true,
@@ -99,14 +177,9 @@ const FROM_BRAIN = {
   pong: () => true,
   // One IO primitive, never a program: the brain expands a command and sends
   // each op on its own (body plugins design §6). The shape is the C bridge's
-  // too, so the shared vectors exercise one contract, not two.
-  cmd: (m) => Number.isInteger(m.id) && m.id >= 1 && m.id <= 255
-    && (m.op === 'pin.write' || m.op === 'pin.read')
-    && m.args !== null && typeof m.args === 'object'
-    && Number.isInteger(m.args.pin) && m.args.pin >= 0 && m.args.pin <= 48
-    && (m.op === 'pin.read'
-      || (Number.isInteger(m.args.level) && (m.args.level === 0 || m.args.level === 1)
-        && Number.isInteger(m.safe) && (m.safe === 0 || m.safe === 1))),
+  // too, so the shared vectors exercise one contract, not two — except the
+  // i2c/adc shapes, which the unchanged C parser does not know until 3b.
+  cmd: (m) => wholeBetween(m.id, 1, 255) && cmdArgsOk(m),
   fault: (m) => ['stt', 'llm', 'tts'].includes(m.part)
     && (m.status === null || Number.isInteger(m.status))
     && ['http', 'timeout', 'network', 'other'].includes(m.kind),

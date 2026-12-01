@@ -9,8 +9,8 @@ rebuild the context from the diff.
 - `core/behaviors.js` validates bounded local rules: at most 16, level/edge or
   `everyMs >= 50`, commands only, no returned values.
 - `sim/behavior-runtime.js` executes those rules; `sim/bench-io.js` answers
-  `pin.write`, `pin.read`, `device.sample`, `device.measure` and
-  `device.write`.
+  `pin.write`, `pin.read`, `i2c.read`, `i2c.write`, `adc.read`,
+  `device.sample`, `device.measure` and `device.write`.
 - Bench bodies in `sim/bodies/`: `button-led`, `bme280-readings`,
   `distance-reader`, `motor-driver-basics`, `status-light-strip`,
   `proximity-servo`, `environment-display`. Their projects are generated from
@@ -19,16 +19,36 @@ rebuild the context from the diff.
   and the two composed drivers `sonar-servo` and `bme280-display`.
 - No project uses `simulation: 'sketch-*'`; the firmware drawer lists only
   `body` and `my firmware`; a circuit or a bench body has no firmware drawer.
-- The C half of protocol 3 is host-tested: `proto.c` parses `cmd` and writes
-  `result`; `bridge_io.c` holds the pin allowlist and restores `safe`;
+- The C half of protocol 3 for pins is host-tested: `proto.c` parses `cmd` and
+  writes `result`; `bridge_io.c` holds the pin allowlist and restores `safe`;
   `firmware:test` covers parse, write/read and the full loop.
+- Stage 3a's brain and simulator work is done. A manifest may declare `i2c` and
+  `adc` resources (Task 1); `core/drivers/` is a closed decoder registry whose
+  first driver is `bme280`, two reads or three with the humidity calibration
+  (Task 2); a protocol-3 body is sent `configure` after hello and its `cmd` ops
+  are gated on `configured {ok:true}` (Task 3); the workbench has a fixture i2c
+  bus and ADC inputs with a shared decoder (Task 4); `core/protocol.js` accepts
+  all six `cmd` shapes the bridge will execute, and `test/protocol-bridge.test.js`
+  covers `configure`/`configured` (Task 5).
+- `configure`/`configured` are **not** in `firmware/test/brain-messages.json`:
+  the ESP32 parser is unchanged in 3a, so adding them would fail
+  `firmware:test`. They belong there once 3b parses them.
 
 ## Remaining
 
-### 1. ESP-IDF bridge app (blocked: no `idf.py`, no board)
+### 1. Stage 3b: ESP-IDF bridge app (blocked: no `idf.py`, no board)
 
 - [ ] A bridge build that sends `proto_hello_version(..., 3)` and uses
       `bridge_io` for `pin.write`/`pin.read`.
+- [ ] Parse `configure` and answer `configured`, keeping the resource table;
+      the brain sends no `cmd` until the ack. Add the two messages to
+      `firmware/test/brain-messages.json` when `proto.c` parses them.
+- [ ] Execute `i2c.read`/`i2c.write` against the resource's bus pins and
+      address, and `adc.read` against its gpio and `atten`. The address and the
+      pins come from `configure`, never from the op.
+- [ ] Run `core/drivers`' BME280 shape (26-byte calibration, optional 7-byte
+      humidity calibration, 8 data bytes) through the same C path, or document
+      that the bridge sends raw bytes and the brain decodes them.
 - [ ] `link_send_text` (or a dedicated result sender) from `firmware/main/link.c`;
       the app answers every `cmd` with a `result` carrying the same id.
 - [ ] A compile-time or console-selected bridge mode that does **not** start
@@ -42,7 +62,7 @@ rebuild the context from the diff.
 - [ ] Firmware release/packaging for the bridge image, and the admin's board
       setup path to flash it (today it flashes `body.bin`).
 
-### 2. Real-board acceptance (blocked: needs 1 and parts)
+### 2. Real-board acceptance (blocked: needs 3b and parts)
 
 - [ ] LED module: install, adopt, say "turn on the light"; move the `led`
       resource and confirm the pin follows.
@@ -56,6 +76,10 @@ rebuild the context from the diff.
 
 ### 3. Known simulator gaps
 
+- [ ] The live workbench builds its i2c bus and ADC table empty, so an
+      `i2c.*`/`adc.read` op in a live session refuses by address or name. The
+      fixture bus (`sim/bus.js`) and the bench IO answer in tests; a board-less
+      bench needs a way to give a project's devices their fixtures.
 - [ ] `device.write` payloads are not schema-checked per driver; a malformed
       motor/strip payload reaches the model and is defaulted there. Add a
       driver payload contract if these become character-facing.

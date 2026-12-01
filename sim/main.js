@@ -1188,9 +1188,9 @@ function writeBenchDevice(device, payload, body = null) {
 function startBenchBehavior(body) {
   stopBenchBehavior();
   const resources = new Map((body.resources ?? []).map((resource) => [resource.name, resource]));
-  // A bench body's i2c and adc resources resolve against a fixture, not a
-  // sensor: the bench models no i2c device or adc source yet, so an op that
-  // reaches one refuses by name instead of answering zeros.
+  // A bench body's i2c and adc resources would resolve against a fixture, not a
+  // sensor. This bench builds its bus empty, so an op that reaches one refuses
+  // by name instead of answering zeros until a fixture is registered.
   const bus = createBus();
   const io = createBenchIo({
     resources,
@@ -1358,15 +1358,10 @@ async function plugIn(meta = {}) {
     },
   }) : null;
   // The body on this link declares its resources in `configure`; the bench
-  // resolves an i2c or adc op by that name and asks the fixture. The bench has
-  // no i2c device or adc source modelled yet, so a read refuses by address
-  // rather than answering zeros.
-  //
-  // NOTE (stage 3a): `core/protocol.js` still accepts only `pin.*` in a `cmd`,
-  // so a live session drops an `i2c.*`/`adc.read` op at the parser before it
-  // reaches this bench. Task 5 widens that validator; until then these hooks
-  // are exercised by the bench tests and by bench-body commands, which do not
-  // cross the wire.
+  // resolves an i2c or adc op by that name and asks the fixture. This bus is
+  // built with no fixture yet, so a live read refuses by address or name rather
+  // than answering zeros; `core/protocol.js` accepts the six op shapes, so the
+  // op reaches this bench instead of being dropped at the parser.
   setConfiguredResources([]);
   const bus = createBus();
   benchIo = createBenchIo({
