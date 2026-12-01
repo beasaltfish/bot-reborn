@@ -176,6 +176,31 @@ list of reads, which a driver decodes (a BME280's two calibration blocks plus
 its data). A trailing read without `returns` is refused, because its value
 would be silently dropped.
 
+A **`device.write` payload** is not pins and levels either: a strip frame or a
+motor command is the driver's own language, so it has its own table,
+`core/device-writes.js` (`DEVICE_WRITES`), and that table is the only copy of
+it. Two drivers can be written to today:
+
+- `ws2812`: `pixels` is 1..60 `[r, g, b]` triples, each channel a whole number
+  0..255; sixty is the strip the bench models.
+- `tb6612fng`: `direction` is `forward`, `reverse`, `coast` or `brake`,
+  `speed` is a finite number 0..1, and the optional `load` is `idle`, `load` or
+  `stall` — an idle shaft is not a stalled one, and the bench draws a
+  different current for each.
+
+A driver with no entry in that table has no write contract at all, so a write
+through it is refused rather than guessed: `bme280` and `hc-sr04` only ever
+answer a read, so they have no output to write. Nothing is clamped or rounded
+— a frame of 61 pixels or a speed of 1.1 is a value the author did not mean,
+not one to bend into a value they did. The loader checks a literal payload at
+load (`commandProblem`) and checks the payload a `$argument` produced again in
+`expandCommand`, which drops the whole call with the driver's sentence. The
+simulator asks the same function before it stores anything: `benchDeviceWrite`
+throws `bad-args: <sentence>`, so the bench and a hand-written manifest refuse
+the same payload for the same reason. All of this is **simulator-only**: a
+`device.*` op is refused on the bridge wire by `core/protocol.js`, and the
+stage-4 drivers that would carry these writes to hardware are not written yet.
+
 A protocol-3 body is told what it owns before it is sent any op. Right after
 `hello` the brain sends one `configure`:
 
