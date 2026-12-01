@@ -2,123 +2,155 @@
 // driver's contract before it stores anything (`core/device-writes.js`). A
 // payload the contract refuses leaves the previous frame or command exactly
 // where it was: the rendering must not show a half-written strip.
+//
+// These tests drive `benchDeviceWrite`, the same call `sim/main.js` makes, on
+// the bench a shipped project actually builds — not a copy of its wiring. The
+// resource that names a write (`driver` placed as `drv`) has to resolve here or
+// the motor demo quietly stops again.
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { benchDevicePart, benchDeviceWrite } from '../../sim/devices/device-writes.js';
-import { createBenchIo } from '../../sim/bench-io.js';
+import { addPart, emptyBench } from '../../sim/bench.js';
+import { planById, planSteps } from '../../sim/plan.js';
+import { applyStep, startBench } from '../../sim/recipes.js';
 import { loadBenchBodies } from '../../sim/bench-bodies.js';
+import { createBenchIo } from '../../sim/bench-io.js';
 import { expandCommand } from '../../core/io-program.js';
+import { benchDeviceWrite } from '../../sim/devices/device-writes.js';
 
-/** A placed part, as the bench holds it. @param {string} id @param {string} part */
-const placed = (id, part) => ({ id, part, properties: {}, at: { x: 0, z: 0 }, rot: 0, seated: false, burnt: false });
+/** The bench a project's wiring builds, as `sim/main.js` builds it. @param {string} id */
+const projectBench = (id) => planSteps(/** @type {any} */ (planById(id))).reduce(applyStep, startBench(emptyBench()));
 
-/**
- * The bench's write hook, wired the way `sim/main.js` wires it: the write is
- * resolved to a placed part, the contract runs, and only an accepted payload
- * reaches the runtime map — keyed by the part the wiring placed.
- * @param {{ motor: Record<string, any>, strip: Record<string, any> }} runtime
- * @param {{ id: string, part: string }[]} parts
- * @param {{ name: string, part?: string }[]} resources
- */
-const writer = (runtime, parts, resources = []) => (/** @type {string} */ device, /** @type {Record<string, any>} */ payload) => {
-  const part = benchDevicePart(parts, device, resources);
-  assert.ok(part, `${device} placed`);
-  const write = benchDeviceWrite(part, payload);
-  runtime[write.slot][part.id] = write.state;
-};
+const { bodies } = loadBenchBodies();
+const stripBody = /** @type {any} */ (bodies['status-light-strip']);
+const motorBody = /** @type {any} */ (bodies['motor-driver-basics']);
+assert.ok(stripBody && motorBody, 'the shipped bodies load');
 
-test('a valid strip frame is stored as sent, with no clamping', () => {
+/** @returns {{ motor: Record<string, any>, strip: Record<string, any> }} */
+const freshRuntime = () => ({ motor: {}, strip: {} });
+
+/** The strip project's bench, with one strip wired DIN to GPIO6. */
+const stripBench = projectBench('status-light-strip');
+/** The motor project's bench: the driver is placed as `drv`. */
+const motorBench = projectBench('motor-driver-basics');
+
+test('a valid strip frame is stored on the placed part, as sent', () => {
+  const runtime = freshRuntime();
   const pixels = [[255, 0, 0], [0, 255, 0], [1, 2, 3]];
-  const write = benchDeviceWrite(placed('strip', 'ws2812-strip'), { pixels });
-  assert.equal(write.slot, 'strip');
-  assert.deepEqual(write.state, { pixels });
-  // The same array, not a copy that could have been shortened or rounded.
-  assert.equal(write.state.pixels, pixels);
+  const write = benchDeviceWrite(stripBench, runtime, 'strip', { pixels }, stripBody);
+  assert.deepEqual(write, { id: 'strip', slot: 'strip', state: { pixels } });
+  assert.deepEqual(runtime, { motor: {}, strip: { strip: { pixels } } });
 });
 
-test('a valid motor command is stored as sent, load optional and never defaulted', () => {
-  const forward = benchDeviceWrite(placed('drv', 'tb6612fng'), { direction: 'forward', speed: 0.6, load: 'idle' });
-  assert.equal(forward.slot, 'motor');
-  assert.deepEqual(forward.state, { direction: 'forward', speed: 0.6, load: 'idle' });
-  const bare = benchDeviceWrite(placed('drv', 'tb6612fng'), { direction: 'coast', speed: 1 });
+test('a valid motor command reaches the part its resource names, as sent', () => {
+  const runtime = freshRuntime();
+  // The body says `driver`; the wiring placed that resource as `drv`.
+  const write = benchDeviceWrite(motorBench, runtime, 'driver', { direction: 'forward', speed: 0.6, load: 'idle' }, motorBody);
+  assert.deepEqual(write, { id: 'drv', slot: 'motor', state: { direction: 'forward', speed: 0.6, load: 'idle' } });
+  assert.deepEqual(runtime.motor, { drv: { direction: 'forward', speed: 0.6, load: 'idle' } });
+  // `load` stays optional: nothing is defaulted on the way in.
+  const bare = benchDeviceWrite(motorBench, freshRuntime(), 'driver', { direction: 'coast', speed: 1 }, motorBody);
   assert.deepEqual(bare.state, { direction: 'coast', speed: 1, load: undefined });
-  assert.equal(Object.hasOwn(bare.state, 'load'), true);
 });
 
 test('a strip frame the contract refuses is a bad-args sentence', () => {
-  const part = placed('strip', 'ws2812-strip');
   const tooMany = Array.from({ length: 61 }, () => [0, 0, 0]);
-  assert.throws(() => benchDeviceWrite(part, { pixels: tooMany }), /^Error: bad-args: ws2812 needs pixels of 1\.\.60/);
-  assert.throws(() => benchDeviceWrite(part, { pixels: [[0, 0, 256]] }), /^Error: bad-args: ws2812 pixels must be whole numbers/);
-  assert.throws(() => benchDeviceWrite(part, { pixels: [[0, 0, 0.5]] }), /^Error: bad-args: ws2812 pixels must be whole numbers/);
-  assert.throws(() => benchDeviceWrite(part, { pixels: [] }), /^Error: bad-args: ws2812 needs pixels/);
-  assert.throws(() => benchDeviceWrite(part, /** @type {any} */ ([])), /^Error: bad-args: device\.write needs a payload object/);
+  assert.throws(() => benchDeviceWrite(stripBench, freshRuntime(), 'strip', { pixels: tooMany }, stripBody), /^Error: bad-args: ws2812 needs pixels of 1\.\.60/);
+  assert.throws(() => benchDeviceWrite(stripBench, freshRuntime(), 'strip', { pixels: [[0, 0, 256]] }, stripBody), /^Error: bad-args: ws2812 pixels must be whole numbers/);
+  assert.throws(() => benchDeviceWrite(stripBench, freshRuntime(), 'strip', { pixels: [[0, 0, 0.5]] }, stripBody), /^Error: bad-args: ws2812 pixels must be whole numbers/);
+  assert.throws(() => benchDeviceWrite(stripBench, freshRuntime(), 'strip', { pixels: [] }, stripBody), /^Error: bad-args: ws2812 needs pixels/);
+  assert.throws(() => benchDeviceWrite(stripBench, freshRuntime(), 'strip', /** @type {any} */ ([]), stripBody), /^Error: bad-args: device\.write needs a payload object/);
 });
 
 test('a motor command the contract refuses is a bad-args sentence', () => {
-  const part = placed('drv', 'tb6612fng');
-  assert.throws(() => benchDeviceWrite(part, { direction: 'forward', speed: 1.1 }), /^Error: bad-args: tb6612fng speed must be a finite number 0\.\.1/);
-  assert.throws(() => benchDeviceWrite(part, { direction: 'sideways', speed: 0.5 }), /^Error: bad-args: tb6612fng needs a direction/);
-  assert.throws(() => benchDeviceWrite(part, { direction: 'forward', speed: 0.5, load: 'heavy' }), /^Error: bad-args: tb6612fng load must be idle, load or stall/);
+  assert.throws(() => benchDeviceWrite(motorBench, freshRuntime(), 'driver', { direction: 'forward', speed: 1.1 }, motorBody), /^Error: bad-args: tb6612fng speed must be a finite number 0\.\.1/);
+  assert.throws(() => benchDeviceWrite(motorBench, freshRuntime(), 'driver', { direction: 'sideways', speed: 0.5 }, motorBody), /^Error: bad-args: tb6612fng needs a direction/);
+  assert.throws(() => benchDeviceWrite(motorBench, freshRuntime(), 'driver', { direction: 'forward', speed: 0.5, load: 'heavy' }, motorBody), /^Error: bad-args: tb6612fng load must be idle, load or stall/);
 });
 
-test('a part with no write model is refused by name', () => {
-  assert.throws(() => benchDeviceWrite(placed('servo1', 'sg90'), { angle: 90 }), /no write model for servo1/);
+test('a name with no placed part, or a part with no write model, is refused by that name', () => {
+  assert.throws(() => benchDeviceWrite(stripBench, freshRuntime(), 'nope', {}, null), /^Error: no write model for nope$/);
+  const servo = { resources: [{ name: 'servo1', part: 'sg90' }] };
+  assert.throws(() => benchDeviceWrite(stripBench, freshRuntime(), 'servo1', { angle: 90 }, servo), /^Error: no write model for servo1$/);
 });
 
-test('the bench IO reports the sentence and leaves the previous state', async () => {
-  /** @type {{ motor: Record<string, any>, strip: Record<string, any> }} */
-  const runtime = { motor: {}, strip: {} };
-  const parts = [placed('strip', 'ws2812-strip')];
-  const io = createBenchIo({ writeDevice: writer(runtime, parts) });
+test('a resource-named write is refused when the body does not carry its resource', () => {
+  // The regression a hand-copied hook hid: `driver` only resolves through the
+  // body's resource table, so a caller that forgets it must be refused, not
+  // quietly write the first tb6612fng it finds.
+  const runtime = freshRuntime();
+  const payload = { direction: 'forward', speed: 0.6 };
+  assert.throws(() => benchDeviceWrite(motorBench, runtime, 'driver', payload, null), /^Error: no write model for driver$/);
+  assert.throws(
+    () => benchDeviceWrite(motorBench, runtime, 'driver', payload, { resources: [{ name: 'driver', part: 'ws2812-strip' }] }),
+    /^Error: no write model for driver$/,
+  );
+  assert.deepEqual(runtime, freshRuntime(), 'a refused write stored nothing');
+});
+
+test('two parts of one type are told apart by the resource pin, or refused', () => {
+  // Motor: the body names `driver`; two bridges are placed, only `drv` has
+  // PWMA on the resource's GPIO6.
+  const extraDriver = addPart(motorBench, 'tb6612fng', { x: 40, z: 40 });
+  const twoMotor = extraDriver.bench;
+  const runtime = freshRuntime();
+  const write = benchDeviceWrite(twoMotor, runtime, 'driver', { direction: 'forward', speed: 0.6 }, motorBody);
+  assert.equal(write.id, 'drv');
+  assert.deepEqual(Object.keys(runtime.motor), ['drv']);
+  const { pwma: _pwma, ...noPin } = /** @type {any} */ (motorBody.resources[0]);
+  assert.throws(
+    () => benchDeviceWrite(twoMotor, freshRuntime(), 'driver', { direction: 'forward', speed: 0.6 }, { resources: [noPin] }),
+    /^Error: unavailable: driver names 2 tb6612fng parts and no pwma pin chooses one$/,
+  );
+
+  // Strip: a resource name that is not the wiring id, two strips placed, only
+  // `strip` has DIN on GPIO6.
+  const extraStrip = addPart(stripBench, 'ws2812-strip', { x: 40, z: 40 });
+  const twoStrip = extraStrip.bench;
+  const light = { resources: [{ name: 'light', part: 'ws2812-strip', driver: 'ws2812', din: 6 }] };
+  const pixels = [[0, 160, 40]];
+  assert.equal(benchDeviceWrite(twoStrip, freshRuntime(), 'light', { pixels }, light).id, 'strip');
+  const { din: _din, ...noDin } = /** @type {any} */ (light.resources[0]);
+  assert.throws(
+    () => benchDeviceWrite(twoStrip, freshRuntime(), 'light', { pixels }, { resources: [noDin] }),
+    /^Error: unavailable: light names 2 ws2812-strip parts and no din pin chooses one$/,
+  );
+});
+
+test('the bench IO reports the sentence and leaves the previous strip frame', async () => {
+  const runtime = freshRuntime();
+  const io = createBenchIo({ writeDevice: (device, payload) => benchDeviceWrite(stripBench, runtime, device, payload, stripBody) });
   await io.run({ op: 'device.write', args: { device: 'strip', pixels: [[0, 160, 40]] } });
-  assert.deepEqual(runtime.strip.strip, { pixels: [[0, 160, 40]] });
+  assert.deepEqual(runtime.strip, { strip: { pixels: [[0, 160, 40]] } });
   await assert.rejects(
     io.run({ op: 'device.write', args: { device: 'strip', pixels: [[0, 160, 40], [9, 9, 300]] } }),
     /bad-args: ws2812 pixels must be whole numbers/,
   );
-  assert.deepEqual(runtime.strip.strip, { pixels: [[0, 160, 40]] }, 'the refused frame did not land');
+  assert.deepEqual(runtime.strip, { strip: { pixels: [[0, 160, 40]] } }, 'the refused frame did not land');
 });
 
 test('the bench IO leaves the previous motor command when the next is refused', async () => {
-  /** @type {{ motor: Record<string, any>, strip: Record<string, any> }} */
-  const runtime = { motor: {}, strip: {} };
-  const parts = [placed('drv', 'tb6612fng')];
-  const io = createBenchIo({ writeDevice: writer(runtime, parts) });
-  await io.run({ op: 'device.write', args: { device: 'drv', direction: 'reverse', speed: 0.25 } });
+  const runtime = freshRuntime();
+  const io = createBenchIo({ writeDevice: (device, payload) => benchDeviceWrite(motorBench, runtime, device, payload, motorBody) });
+  await io.run({ op: 'device.write', args: { device: 'driver', direction: 'reverse', speed: 0.25 } });
   await assert.rejects(
-    io.run({ op: 'device.write', args: { device: 'drv', direction: 'reverse', speed: 4 } }),
+    io.run({ op: 'device.write', args: { device: 'driver', direction: 'reverse', speed: 4 } }),
     /bad-args: tb6612fng speed must be a finite number 0\.\.1/,
   );
-  assert.deepEqual(runtime.motor.drv, { direction: 'reverse', speed: 0.25, load: undefined });
-});
-
-test('a body resource resolves to the part the wiring placed', () => {
-  const parts = [placed('esp', 'esp32'), placed('drv', 'tb6612fng'), placed('motor', 'dc-motor-small')];
-  // The wiring id wins when it is the name.
-  assert.equal(benchDevicePart(parts, 'drv')?.id, 'drv');
-  // A resource name that differs from the wiring id resolves through `part`.
-  assert.equal(benchDevicePart(parts, 'driver', [{ name: 'driver', part: 'tb6612fng' }])?.id, 'drv');
-  // A resource with no part (a pin, a bus) and an unknown name resolve to nothing.
-  assert.equal(benchDevicePart(parts, 'led', /** @type {any} */ ([{ name: 'led', gpio: 5 }])), undefined);
-  assert.equal(benchDevicePart(parts, 'nope', []), undefined);
+  assert.deepEqual(runtime.motor, { drv: { direction: 'reverse', speed: 0.25, load: undefined } });
 });
 
 test('the shipped status-light-strip and motor-driver-basics still write', async () => {
-  const { bodies, problems } = loadBenchBodies();
-  assert.deepEqual(problems, []);
   for (const id of ['status-light-strip', 'motor-driver-basics']) {
-    const body = bodies[id];
+    const body = /** @type {any} */ (bodies[id]);
     assert.ok(body, id);
-    const command = /** @type {any} */ (body.commands?.[0]);
+    const command = body.commands?.[0];
     const { ops, drop } = expandCommand(command, {}, body.resources ?? []);
     assert.equal(drop, undefined, `${id}: ${drop}`);
-    const parts = (body.wiring?.parts ?? []).map((part) => placed(part.id, part.part));
-    /** @type {{ motor: Record<string, any>, strip: Record<string, any> }} */
-    const runtime = { motor: {}, strip: {} };
-    const io = createBenchIo({ writeDevice: writer(runtime, parts, body.resources ?? []) });
+    const bench = projectBench(id);
+    const runtime = freshRuntime();
+    const io = createBenchIo({ writeDevice: (device, payload) => benchDeviceWrite(bench, runtime, device, payload, body) });
     for (const op of ops) await io.run(op);
     if (id === 'status-light-strip') {
       assert.deepEqual(runtime.strip, { strip: { pixels: [[0, 160, 40], [0, 160, 40], [0, 160, 40], [0, 160, 40]] } });
