@@ -115,6 +115,35 @@ test('a size with no frames stays connected, blank, and is logged once', async (
   r.close();
 });
 
+test('a blank that finishes after a source change is dropped, and a later tick sends', async () => {
+  /** @type {{ release: ((jpeg: Buffer) => void) | null }} */
+  const pending = { release: null };
+  const r = await rig({
+    renderBlank: () => new Promise((resolve) => { pending.release = resolve; }),
+  });
+  const s = await hello(r.url);
+  let current = true;
+  const stale = r.link.blank('a', () => current);
+  current = false;
+  const firstRender = pending.release;
+  assert.ok(firstRender, 'the tick started a render');
+  firstRender(Buffer.from('stale'));
+  await stale;
+  await new Promise((res) => setTimeout(res, 30));
+  assert.equal(s.frames.length, 0, 'a blank for a replaced source is not sent');
+
+  // The next tick, with the source still missing, does send.
+  const live = r.link.blank('a', () => true);
+  const secondRender = pending.release;
+  assert.ok(secondRender, 'the second tick started a render');
+  secondRender(Buffer.from('blank'));
+  await live;
+  await until(() => s.frames.length === 1);
+  assert.equal(s.frames[0].toString(), 'blank');
+  s.ws.close();
+  r.close();
+});
+
 test('a protocol 2 board keeps its screen on a protocol 3 brain', async () => {
   const r = await rig();
   const old = await hello(r.url, 2, 'a', { w: 320, h: 240 });

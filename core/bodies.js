@@ -77,6 +77,11 @@ import { DEFAULT_PERSONA } from './persona.js';
  * A body also carries what a person reads and what the bench draws: `wiring` is
  * the manifest's pins made into a project, `note` is the sentence the workbench
  * shows about it. Both are optional — a template has no manifest to carry them.
+ * `framesDir` is the absolute `frames/` directory beside the `body.json` a
+ * plugin was read from, recorded whenever that directory exists — even when the
+ * plugin's default `display.anims` is a built-in, so a character can override
+ * the source to the plugin's own frames. A built-in anims never consults it;
+ * the resolver uses it only for a custom source. It is never a manifest's path.
  * @typedef {{
  *   id: string,
  *   template?: string,
@@ -99,6 +104,7 @@ import { DEFAULT_PERSONA } from './persona.js';
  *   wiring?: { parts?: { id: string, part: string, at?: { x: number, z: number }, rot?: number, seated?: boolean }[], links: { a: string, b: string, why?: string }[] },
  *   note?: Text,
  *   preview: string,
+ *   framesDir?: string,
  * }} Body
  */
 /**
@@ -623,6 +629,9 @@ export function resolveBody(id, patch = {}) {
     // absent key means "inherit the template's", so a deleted shake would come
     // back on the next load.
     ...(triggers.length || patch.triggers !== undefined ? { triggers: structuredClone(triggers) } : {}),
+    // A plugin body's own frames travel with it: the character follows the
+    // template's screen source, and the directory is the template's to name.
+    ...(base.framesDir ? { framesDir: base.framesDir } : {}),
   };
 }
 

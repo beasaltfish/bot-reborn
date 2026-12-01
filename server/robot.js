@@ -96,7 +96,14 @@ export function startRobot(conn, deps) {
   // breathes on its screen. `display: null` removes the display, so nothing
   // animates even when a pose action is still offered.
   const anims = body.display?.anims;
-  const animator = reached && anims === 'pet' && deps.petFrames
+  // Two renderers, chosen by the name the source was resolved from: `tarot` is
+  // the only name that is not the pet animator's. `pet` and a plugin's own
+  // name both draw through it, the latter with the frames it brought — the
+  // animator does not care where they came from. Frames the resolver did not
+  // hand over (a missing directory, a builtin nobody loaded) leave the screen
+  // blank instead of borrowing another body's animation.
+  const petDraws = typeof anims === 'string' && anims !== '' && anims !== 'tarot';
+  const animator = reached && petDraws && deps.petFrames
     ? new Animator({ frames: deps.petFrames, show: showFrame, log })
     : null;
   // A tarot reader's body is the screen too: the card back at rest, a shuffle

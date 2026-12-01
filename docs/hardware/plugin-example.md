@@ -2,8 +2,9 @@
 
 A body plugin is a body the brain reads from disk: one directory per body under
 `~/.bot-reborn/bodies/` (or `$BOT_REBORN_HOME/bodies/`), with one required file,
-`body.json`. Only that file is read today; anything else in the directory is
-ignored.
+`body.json`. A body that draws its own animation also has a `frames/` directory
+beside it (see [Your own frames](#your-own-frames)); anything else in the
+directory is ignored.
 
 **A plugin is simulator-only for now.** The workbench answers `pin.write` and
 `pin.read` and carries `i2c.read`, `i2c.write` and `adc.read` to its fixture
@@ -120,13 +121,98 @@ from an action of your own.
   adopt at install. `tools.triggers` maps a physical event (`shake`, `button`)
   to one of those actions.
 - `display` needs `show` and the `screen` channel, and has two parts: `anims`
-  names the animation, and `caption` — `{ "lines": 2, "maxChars": 40 }` — is the
-  optional text layer the brain draws over it. A body with no `caption` shows
-  no reply text. `"caption": null` is the removal sentinel: it clears a caption
-  an override added without touching `anims`, while `display: null` removes the
-  whole display, animation included. `displayProblem` refuses a caption that is
-  not an object of two positive whole numbers. `constraints` are the hardware
-  facts the model must keep, one string each.
+  names the animation source — `pet`/`tarot` for the built-in renderers, or your
+  own name (see [Your own frames](#your-own-frames)) — and `caption` —
+  `{ "lines": 2, "maxChars": 40 }` — is the optional text layer the brain draws
+  over it. A body with no `caption` shows no reply text. `"caption": null` is
+  the removal sentinel: it clears a caption an override added without touching
+  `anims`, while `display: null` removes the whole display, animation included.
+  `displayProblem` refuses a caption that is not an object of two positive whole
+  numbers. `constraints` are the hardware facts the model must keep, one string
+  each.
+
+### Your own frames
+
+A body that shows its own art names it in `display.anims` and puts the frames in
+`frames/` beside its `body.json`:
+
+```json
+{
+  "id": "my-dog",
+  "label": { "en": "My dog", "zh": "我的狗" },
+  "parts": ["esp32", "screen-st7789-240"],
+  "hardware": {
+    "capabilities": ["hear", "speak", "show"],
+    "ways": [{ "source": "board", "needs": [{ "part": "board" }, { "part": "mic" }, { "part": "amp" }, { "part": "screen" }] }],
+    "channels": ["audio-in", "audio-out", "screen"],
+    "resources": []
+  },
+  "display": { "anims": "my-dog" },
+  "tools": {
+    "examples": [{
+      "name": "sit_down",
+      "label": { "en": "Sit", "zh": "坐下" },
+      "say": "Sit down.",
+      "args": { "type": "object", "properties": {} },
+      "run": [{ "verb": "pose", "args": { "pose": "sit" } }]
+    }],
+    "commands": [],
+    "triggers": []
+  },
+  "constraints": ["You cannot move; do not offer to go anywhere."]
+}
+```
+
+The directory is the pet's format, not a second one:
+
+```
+bodies/my-dog/
+  body.json
+  frames/
+    manifest.json
+    160x128/rest-lie/000.jpg …   # `frames` files, numbered from 000
+    240x240/rest-lie/000.jpg …
+    320x240/rest-lie/000.jpg …
+```
+
+`manifest.json` lists the panel sizes and each animation's `fps`, frame count
+and whether it loops:
+
+```json
+{
+  "sizes": ["320x240", "240x240", "160x128"],
+  "anims": {
+    "rest-lie": { "fps": 8, "loop": true, "frames": 3 },
+    "lie-sit": { "fps": 10, "loop": false, "frames": 2 },
+    "rest-sit": { "fps": 8, "loop": true, "frames": 3 },
+    "shake": { "fps": 10, "loop": false, "frames": 2 }
+  }
+}
+```
+
+The pet animator asks for `rest-lie`, `rest-sit`, `rest-stand`, the transitions
+between them (`lie-sit`, `sit-lie`, `lie-stand`, `stand-lie`, `sit-stand`,
+`stand-sit`), and the tricks `shake` and `spin`; a custom body may carry all of
+them or fewer. An animation is used only if every frame exists at every size the
+manifest lists — a half animation would stutter, so it is left out with one log
+line. The `<w>x<h>` directory must be one of the panel sizes in `sizes`, and the
+file names are `000.jpg`, `001.jpg`, … up to `count - 1`. Every name is a path
+segment: a size that is not `<w>x<h>`, an animation name that is not lowercase
+letters, digits and dashes, a symlink at any directory or frame component, or a
+directory where a JPEG belongs is refused rather than read. At most 32 sizes may
+be listed. The whole set is read synchronously on first use and capped at 200
+directory and file lookups (including frames that are missing) and 8 MB; a
+larger set is refused with one line and the screen stays blank. The brain keeps
+the loaded (or failed) set until it restarts, so restart it after changing a
+`frames/` directory.
+
+The name in `display.anims` is informational: it does not have to match the body
+id, the directory, or a filename. No custom `frames/` ships in this repository —
+the built-in `pet` frames and tarot cards are the only display art committed —
+and the admin shows the effective source alongside where these files go, with no
+upload control. If the directory or its manifest is missing, the body still
+connects and answers, the screen stays blank, and the brain logs one line saying
+why.
 
 ### The nine ops
 

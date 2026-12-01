@@ -356,6 +356,63 @@ frames cross it (`server/screen-link.js`): the handshake is the body link's,
 and each frame is already sized for the panel that asked for it. Two animators
 produce those frames, the pet's and the tarot reader's, in `server/robot.js`.
 
+**Where the frames come from.** `display.anims` names the source. `pet` and
+`tarot` are built in (`server/pet/frames/`, `server/tarot/cards/`), loaded once
+at startup and shared by every character. Any other name is a body's own source,
+read from the `frames/` directory inside that body's directory — beside its
+`body.json` (`~/.bot-reborn/bodies/<dir>/frames/`; `<dir>` is the directory
+entry the loader read, which may differ from the body's id). `server/plugin-bodies.js`
+records the path on the body (`framesDir`) after finding the directory itself,
+never from a path a manifest wrote, so a custom name cannot point the brain at
+another body's files. The path is recorded even when the plugin's default
+`display.anims` is a built-in, so a character can override the source to the
+plugin's own frames; the resolver ignores it while the effective anims is
+`pet` or `tarot`. A custom source is drawn by the pet animator because the
+directory is in the pet's format:
+
+```
+frames/
+  manifest.json
+  160x128/<anim>/000.jpg …
+  240x240/<anim>/000.jpg …
+  320x240/<anim>/000.jpg …
+```
+
+`manifest.json` lists the panel `sizes` and the `anims` map; each animation names
+`fps`, `frames` (the count) and `loop`. The pet animator asks for the three
+rests (`rest-lie`, `rest-sit`, `rest-stand`), the transitions between them
+(`lie-sit`, `sit-lie`, `lie-stand`, `stand-lie`, `sit-stand`, `stand-sit`) and
+the two tricks (`shake`, `spin`); a custom body can carry all of them or fewer.
+An animation is loaded only when every frame exists at every size the manifest
+lists, because half an animation would stutter — a missing file leaves that
+animation out with one line, and the rest still load.
+
+A custom frame set is author-written data, so the loader treats every name as a
+path segment: a size key must look like `320x240`, an animation name like
+`rest-lie`, and a frame like `000.jpg`. The real frames root is resolved once,
+and every size directory, animation directory and frame is walked against it
+with `lstat`/`realpath`: a symlink at any component, a path outside the root,
+or anything that is not a regular file is refused. The manifest may list at most
+32 sizes. The read happens on the connection that first needs the source,
+synchronously, with a total budget of 200 directory/file lookups and 8 MB per
+set; a set over that is refused with one line rather than stalling the brain or
+logging without bound. The repository's built-in dog is trusted art loaded at
+boot and has a higher ceiling of its own.
+
+A missing custom frame set is not a crash: the body connects and answers, the
+pet animator simply never starts, the screen is kept blank with a solid JPEG
+(repeated about once a second, so a backpressured or late screen still gets it)
+and one line says why (`screen: no frames directory for <name> — the screen will stay
+blank`, the manifest loader's sentence, or `… has no animations …`). The answer
+is cached with the body's frames, so a reconnect does not repeat the line, and a
+missing source never falls back to the built-in dog. The cache is not evicted in
+this slice: after replacing a frame set that loaded or failed, restart the brain
+to read the new files. `pet` and `tarot` are the only
+display art committed to this repository; a plugin brings its own `frames/`, and
+no custom frame set ships here. The admin shows the effective source and where
+those files go and offers no upload — the page cannot write the `frames/`
+directory; the art is filesystem-only.
+
 A **caption** is the reply written across the bottom of that frame. It is
 opt-in per character: `display.caption` is `{ lines, maxChars }`, the templates
 carry only `anims` (`core/bodies.js`), and `server/robot.js` builds a caption

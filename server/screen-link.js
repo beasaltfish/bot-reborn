@@ -10,17 +10,22 @@
 import { WebSocketServer } from 'ws';
 import { PROTOCOL, SCREEN_PATH, encode, parse } from '../core/protocol.js';
 import { DEFAULT_SIZE, sizeKey } from '../core/screens.js';
+import { blankFrame } from './screen/blank.js';
 
 /**
  * @param {{ server: import('node:http').Server,
  *           admit: (token: string) => { id: string, name: string } | string,
  *           log?: (line: string) => void, allowedOrigins?: string[],
- *           pingMs?: number, maxBuffered?: number }} opts
+ *           pingMs?: number, maxBuffered?: number,
+ *           renderBlank?: (size: string) => Promise<Buffer> }} opts
  */
 export function createScreenLink(opts) {
   const log = opts.log ?? console.log;
   const allowed = new Set(opts.allowedOrigins ?? []);
   const pingMs = opts.pingMs ?? 2000;
+  // Injectable for the tests that need a render to finish after a source
+  // change; the real one is cached in screen/blank.js.
+  const renderBlank = opts.renderBlank ?? blankFrame;
   // 32 KB is two idle frames: a socket holding more than that is behind, and
   // the frame it would get is already stale. The screen is fed what is
   // happening now, not a backlog.
@@ -139,6 +144,41 @@ export function createScreenLink(opts) {
           continue;
         }
         ws.send(jpeg, { binary: true });
+      }
+    },
+    /**
+     * Clear every screen of this character: a solid JPEG in that screen's own
+     * size. Used while a body has no source, so a panel that was showing the
+     * previous body's dog does not keep it. A screen that cannot take it right
+     * now is skipped, like any other frame; the next tick covers it.
+     *
+     * `isCurrent` is the caller's source generation. It is checked again after
+     * the async render, because a new source may have started while the JPEG
+     * was being made: a late blank must never overwrite that source's first
+     * frame.
+     * @param {string} id
+     * @param {() => boolean} [isCurrent]
+     * @returns {Promise<void>}
+     */
+    async blank(id, isCurrent = () => true) {
+      const set = screens.get(id);
+      if (!set) return;
+      for (const ws of set) {
+        if (!isCurrent()) return;
+        if (ws.readyState !== ws.OPEN || ws.bufferedAmount > maxBuffered) continue;
+        const info = screenInfo.get(ws);
+        const size = info?.size ?? DEFAULT_SIZE;
+        try {
+          const jpeg = await renderBlank(size);
+          // The source may have changed, or the socket closed or fallen
+          // behind, while the JPEG was made: send only to one that can still
+          // take it.
+          if (!isCurrent()) return;
+          if (ws.readyState !== ws.OPEN || ws.bufferedAmount > maxBuffered) continue;
+          ws.send(jpeg, { binary: true });
+        } catch (err) {
+          log(`screen for ${info?.name ?? id}: cannot draw a blank ${size}: ${/** @type {Error} */ (err).message}`);
+        }
       }
     },
     /** How many screens this character has right now. @param {string} id */
