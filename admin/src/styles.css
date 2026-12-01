@@ -164,4 +164,34 @@ table.criteria td:nth-child(2) input { width: 100%; box-sizing: border-box; }
 .body-diagram { width: 100%; height: auto; max-height: 240px; }
 .body-diagram image { image-rendering: pixelated; }
 .body-side p { margin: 0; font-size: 13px; }
+/* The manifest editor: a card of typed resource rows, then the save controls.
+   It stays in the first column, beside the preview, like the editors above it;
+   the rows wrap rather than squeeze their inputs. */
+.body-manifest { display: flex; flex-direction: column; gap: 10px;
+  padding: 12px 14px; border: 2px solid var(--line); border-radius: 16px; background: var(--panel); }
+.body-manifest > summary { cursor: pointer; font-family: var(--display); font-size: 18px; }
+.body-manifest > label, .manifest-add label { display: flex; flex-direction: column; gap: 4px;
+  font-size: 13px; color: var(--muted); }
+.body-manifest input, .body-manifest select { padding: 6px 8px; border: 2px solid var(--line);
+  border-radius: 10px; background: var(--bg); color: var(--fg); min-width: 0; }
+.manifest-resources { display: flex; flex-direction: column; gap: 8px; }
+/* One resource is one line of fields; it wraps on a narrow pane instead of
+   squeezing the inputs past readability. */
+.manifest-resource { display: flex; flex-wrap: wrap; gap: 8px; align-items: end;
+  padding: 8px 10px; border: 2px solid var(--rule); border-radius: 12px; }
+.manifest-resource label { display: flex; flex-direction: column; gap: 4px; flex: 0 1 6em;
+  font-size: 13px; color: var(--muted); }
+.manifest-resource input[type="number"] { width: 5.5em; }
+.manifest-resource > .hint { flex-basis: 100%; }
+.manifest-resource > button { align-self: end; margin-left: auto; }
+.manifest-kind { align-self: center; min-width: 3em; font-family: ui-monospace, Menlo, monospace;
+  font-size: 13px; color: var(--accent); }
+.manifest-add { display: flex; flex-wrap: wrap; gap: 8px; align-items: end; }
+.manifest-add label { min-width: 10em; }
+.manifest-add > button { align-self: end; }
+.body-manifest button { padding: 7px 16px; border-radius: 12px; border: 2px solid var(--line);
+  background: var(--fill); color: var(--fg); font-weight: 600; cursor: pointer;
+  box-shadow: 2px 2px 0 var(--line); align-self: start; }
+.body-manifest button.secondary { background: var(--panel); box-shadow: none; }
+.body-manifest button:disabled { opacity: 0.55; cursor: progress; box-shadow: none; }
 @media (max-width: 720px) { .body-tab { grid-template-columns: 1fr; } }

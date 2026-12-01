@@ -23,7 +23,7 @@ const wired = () => ({
 });
 
 const renderEditor = (
-  over: Partial<ReturnType<typeof wired>> & Record<string, unknown> = {},
+  over: Record<string, any> = {},
   manifest?: Record<string, any>,
 ) => {
   const body = { ...wired(), ...over };
@@ -49,12 +49,18 @@ const carried = () => ({
   ending: 'Turn it off',
   label: { en: 'LED module', zh: 'LED 模块' },
   parts: ['esp32', 'led-5mm'],
-  hardware: { resources: [{ kind: 'gpio', name: 'led', gpio: 5, direction: 'output', safe: 0 }] },
+  hardware: {
+    capabilities: ['show'],
+    channels: ['screen'],
+    resources: [{ kind: 'gpio', name: 'led', gpio: 5, direction: 'output', safe: 0 }],
+  },
   tools: {
     commands: [{ name: 'led_on', run: [{ op: 'pin.write', args: { pin: 'led', level: 1 } }], timeoutMs: 500 }],
     examples: [{ name: 'light_up', label: { en: 'Light up', zh: '点亮' }, say: 'On.', run: [{ command: 'led_on' }] }],
   },
-  behaviors: [{ on: { resource: 'led', level: 'high' }, run: [{ command: 'led_on' }] }],
+  // A clock rule: the server refuses a level trigger on an output, and this
+  // fixture is a file the brain would accept.
+  behaviors: [{ on: { everyMs: 1000 }, run: [{ command: 'led_on' }] }],
   display: { anims: 'led' },
   constraints: ['The LED is on GPIO5.'],
   note: { en: 'On the bench.', zh: '在台子上。' },
@@ -105,7 +111,11 @@ describe('BodyManifestEditor', () => {
     const body = sent();
     // The edited field moved; every field the form does not edit is the file's.
     expect(body.id).toBe('bench-led');
-    expect(body.hardware).toEqual({ resources: [{ kind: 'gpio', name: 'led', gpio: 6, direction: 'output', safe: 0 }] });
+    expect(body.hardware).toEqual({
+      capabilities: ['show'],
+      channels: ['screen'],
+      resources: [{ kind: 'gpio', name: 'led', gpio: 6, direction: 'output', safe: 0 }],
+    });
     expect(body.tools).toEqual(source.tools);
     expect(body.behaviors).toEqual(source.behaviors);
     expect(body.ending).toBe('Turn it off');
@@ -114,8 +124,9 @@ describe('BodyManifestEditor', () => {
     expect(body.constraints).toEqual(['The LED is on GPIO5.']);
     expect(body.note).toEqual(source.note);
     expect(body.vendor).toEqual({ board: 'acme' });
-    // Neither a default the file did not declare nor a resolved field.
-    expect(body.hardware).not.toHaveProperty('capabilities');
+    // Neither a default the file did not declare nor a resolved field: the
+    // voice-only ways and capabilities are not invented into the file.
+    expect(body.hardware).not.toHaveProperty('ways');
     expect(body).not.toHaveProperty('template');
     expect(body).not.toHaveProperty('fixedTools');
   });
@@ -154,5 +165,179 @@ describe('a moved pin', () => {
     const body = sent();
     expect(body.wiring.links[0].a).toBe('esp:GPIO6');
     expect(body.hardware.resources[0].gpio).toBe(6);
+  });
+
+  it('pairs a row with its own pin after a row above it was removed', async () => {
+    renderEditor({
+      resources: [
+        { kind: 'i2c', name: 'env', sda: 8, scl: 9, address: 118 },
+        { kind: 'gpio', name: 'led', gpio: 5, direction: 'output', safe: 0 },
+      ],
+      wiring: { links: [{ a: 'esp:GPIO5', b: 'led:A' }] },
+    });
+    await userEvent.click(screen.getByText(/Pins and examples of led-module/));
+    await userEvent.type(screen.getByLabelText(/Save as/), 'bench-led');
+    await userEvent.click(screen.getByRole('button', { name: 'Remove (env)' }));
+    await userEvent.clear(screen.getByLabelText(/gpio \(led\)/));
+    await userEvent.type(screen.getByLabelText(/gpio \(led\)/), '6');
+    await userEvent.click(screen.getByRole('button', { name: 'Save as a new body' }));
+    const body = sent();
+    expect(body.hardware.resources).toEqual([{ kind: 'gpio', name: 'led', gpio: 6, direction: 'output', safe: 0 }]);
+    expect(body.wiring.links[0].a).toBe('esp:GPIO6');
+  });
+});
+
+describe('typed resources', () => {
+  it('adds and saves an i2c device with its bus and address', async () => {
+    renderEditor();
+    await userEvent.click(screen.getByText(/Pins and examples of led-module/));
+    await userEvent.type(screen.getByLabelText(/Save as/), 'bench-env');
+    await userEvent.selectOptions(screen.getByLabelText(/new resource/), 'i2c');
+    await userEvent.click(screen.getByRole('button', { name: 'Add resource' }));
+    const name = screen.getByLabelText(/name \(i2c1\)/);
+    await userEvent.clear(name);
+    await userEvent.type(name, 'env');
+    for (const [field, value] of [['sda', '8'], ['scl', '9'], ['address', '118']] as const) {
+      const input = screen.getByLabelText(new RegExp(`^${field} \\(env\\)$`));
+      await userEvent.clear(input);
+      await userEvent.type(input, value);
+    }
+    await userEvent.click(screen.getByRole('button', { name: 'Save as a new body' }));
+    const body = sent();
+    expect(body.hardware.resources).toEqual([
+      { kind: 'gpio', name: 'led', gpio: 5, direction: 'output', safe: 0 },
+      { kind: 'i2c', name: 'env', sda: 8, scl: 9, address: 118 },
+    ]);
+  });
+
+  it('adds an adc input and saves it without the optional atten', async () => {
+    renderEditor();
+    await userEvent.click(screen.getByText(/Pins and examples of led-module/));
+    await userEvent.type(screen.getByLabelText(/Save as/), 'bench-light');
+    await userEvent.selectOptions(screen.getByLabelText(/new resource/), 'adc');
+    await userEvent.click(screen.getByRole('button', { name: 'Add resource' }));
+    const name = screen.getByLabelText(/name \(adc1\)/);
+    await userEvent.clear(name);
+    await userEvent.type(name, 'light');
+    const gpio = screen.getByLabelText(/^gpio \(light\)$/);
+    await userEvent.clear(gpio);
+    await userEvent.type(gpio, '4');
+    await userEvent.click(screen.getByRole('button', { name: 'Save as a new body' }));
+    const body = sent();
+    expect(body.hardware.resources).toEqual([
+      { kind: 'gpio', name: 'led', gpio: 5, direction: 'output', safe: 0 },
+      { kind: 'adc', name: 'light', gpio: 4 },
+    ]);
+  });
+
+  it('removes a row', async () => {
+    renderEditor();
+    await userEvent.click(screen.getByText(/Pins and examples of led-module/));
+    await userEvent.type(screen.getByLabelText(/Save as/), 'bench-led');
+    await userEvent.selectOptions(screen.getByLabelText(/new resource/), 'adc');
+    await userEvent.click(screen.getByRole('button', { name: 'Add resource' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Remove (adc1)' }));
+    expect(screen.queryByLabelText(/name \(adc1\)/)).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Save as a new body' }));
+    expect(sent().hardware.resources).toHaveLength(1);
+  });
+
+  it('switches a gpio to an input and drops its safe value', async () => {
+    // The command reads the pin, so the body is valid once the pin is an input:
+    // the direction itself, not a write the loader refuses, is what this tests.
+    renderEditor({
+      commands: [{ name: 'read_led', run: [{ op: 'pin.read', args: { pin: 'led' } }], returns: true, timeoutMs: 500 }],
+      actions: [{
+        name: 'read_led',
+        label: { en: 'Read', zh: '读取' },
+        say: 'Reading.',
+        returns: true,
+        run: [{ command: 'read_led' }],
+      }],
+    });
+    await userEvent.click(screen.getByText(/Pins and examples of led-module/));
+    await userEvent.type(screen.getByLabelText(/Save as/), 'bench-led');
+    await userEvent.selectOptions(screen.getByLabelText(/direction \(led\)/), 'input');
+    expect(screen.queryByLabelText(/safe \(led\)/)).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Save as a new body' }));
+    expect(sent().hardware.resources[0]).toEqual({ kind: 'gpio', name: 'led', gpio: 5, direction: 'input' });
+  });
+
+  it('leaves an i2c pin’s wiring alone, because it is moved by hand', async () => {
+    renderEditor({
+      resources: [
+        { kind: 'gpio', name: 'led', gpio: 5, direction: 'output', safe: 0 },
+        { kind: 'i2c', name: 'env', sda: 8, scl: 9, address: 118 },
+      ],
+      wiring: { links: [{ a: 'esp:GPIO5', b: 'led:A' }] },
+    });
+    await userEvent.click(screen.getByText(/Pins and examples of led-module/));
+    await userEvent.type(screen.getByLabelText(/Save as/), 'bench-env');
+    const sda = screen.getByLabelText(/sda \(env\)/);
+    await userEvent.clear(sda);
+    await userEvent.type(sda, '10');
+    await userEvent.click(screen.getByRole('button', { name: 'Save as a new body' }));
+    const body = sent();
+    expect(body.hardware.resources[1].sda).toBe(10);
+    expect(body.wiring.links).toEqual([{ a: 'esp:GPIO5', b: 'led:A' }]);
+  });
+});
+
+describe('the server’s resource rules, before the POST', () => {
+  const refuses = async (why: RegExp) => {
+    expect(await screen.findByText(why)).toBeInTheDocument();
+    expect(screen.getByText(/server would refuse/)).toBeInTheDocument();
+    expect(globalThis.fetch).not.toHaveBeenCalled();
+  };
+
+  it('refuses two resources with one name', async () => {
+    renderEditor({
+      resources: [
+        { kind: 'gpio', name: 'led', gpio: 5, direction: 'output', safe: 0 },
+        { kind: 'gpio', name: 'fan', gpio: 4, direction: 'input' },
+      ],
+      wiring: undefined,
+    });
+    await userEvent.click(screen.getByText(/Pins and examples of led-module/));
+    await userEvent.type(screen.getByLabelText(/Save as/), 'bench-led');
+    const fan = screen.getByLabelText(/name \(fan\)/);
+    await userEvent.clear(fan);
+    await userEvent.type(fan, 'led');
+    await userEvent.click(screen.getByRole('button', { name: 'Save as a new body' }));
+    await refuses(/two resources are called led/);
+  });
+
+  it('refuses two resources on one pin', async () => {
+    renderEditor({
+      resources: [
+        { kind: 'gpio', name: 'led', gpio: 5, direction: 'output', safe: 0 },
+        { kind: 'gpio', name: 'fan', gpio: 4, direction: 'input' },
+      ],
+      wiring: undefined,
+    });
+    await userEvent.click(screen.getByText(/Pins and examples of led-module/));
+    await userEvent.type(screen.getByLabelText(/Save as/), 'bench-led');
+    const gpio = screen.getByLabelText(/gpio \(fan\)/);
+    await userEvent.clear(gpio);
+    await userEvent.type(gpio, '5');
+    await userEvent.click(screen.getByRole('button', { name: 'Save as a new body' }));
+    await refuses(/"fan" shares gpio 5 with "led"/);
+  });
+
+  it('refuses an i2c address above 127', async () => {
+    renderEditor({
+      resources: [
+        { kind: 'gpio', name: 'led', gpio: 5, direction: 'output', safe: 0 },
+        { kind: 'i2c', name: 'env', sda: 8, scl: 9, address: 118 },
+      ],
+      wiring: undefined,
+    });
+    await userEvent.click(screen.getByText(/Pins and examples of led-module/));
+    await userEvent.type(screen.getByLabelText(/Save as/), 'bench-env');
+    const address = screen.getByLabelText(/address \(env\)/);
+    await userEvent.clear(address);
+    await userEvent.type(address, '200');
+    await userEvent.click(screen.getByRole('button', { name: 'Save as a new body' }));
+    await refuses(/address 0\.\.127/);
   });
 });
