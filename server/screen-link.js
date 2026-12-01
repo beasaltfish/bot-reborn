@@ -10,6 +10,7 @@
 import { WebSocketServer } from 'ws';
 import { PROTOCOL, SCREEN_PATH, encode, parse } from '../core/protocol.js';
 import { DEFAULT_SIZE, sizeKey } from '../core/screens.js';
+import { blankFrame } from './screen/blank.js';
 
 /**
  * @param {{ server: import('node:http').Server,
@@ -139,6 +140,32 @@ export function createScreenLink(opts) {
           continue;
         }
         ws.send(jpeg, { binary: true });
+      }
+    },
+    /**
+     * Clear every screen of this character: a solid JPEG in that screen's own
+     * size. Used when a body has no source, so a panel that was showing the
+     * previous body's dog does not keep it. A screen that cannot take it right
+     * now is skipped, like any other frame.
+     * @param {string} id
+     * @returns {Promise<void>}
+     */
+    async blank(id) {
+      const set = screens.get(id);
+      if (!set) return;
+      for (const ws of set) {
+        if (ws.readyState !== ws.OPEN || ws.bufferedAmount > maxBuffered) continue;
+        const info = screenInfo.get(ws);
+        const size = info?.size ?? DEFAULT_SIZE;
+        try {
+          const jpeg = await blankFrame(size);
+          // The socket may have closed, or fallen behind, while the JPEG was
+          // made: send only to one that can still take it.
+          if (ws.readyState !== ws.OPEN || ws.bufferedAmount > maxBuffered) continue;
+          ws.send(jpeg, { binary: true });
+        } catch (err) {
+          log(`screen for ${info?.name ?? id}: cannot draw a blank ${size}: ${/** @type {Error} */ (err).message}`);
+        }
       }
     },
     /** How many screens this character has right now. @param {string} id */

@@ -4,11 +4,13 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import WebSocket from 'ws';
+import sharp from 'sharp';
 import { createBrainServer } from '../../server/brain-server.js';
 import { renderEarcons } from '../../server/audio/render.js';
 import { PROTOCOL, SCREEN_PATH } from '../../core/protocol.js';
 import { registerPlugins } from '../../core/bodies.js';
 import { loadPlugins } from '../../server/plugin-bodies.js';
+import { updateConfig } from '../../server/characters.js';
 import { fakeFetch, until, tempCharacters } from './helpers.js';
 import { manifest } from '../fixtures/plugin.js';
 
@@ -143,17 +145,18 @@ async function screen(port, token, size = undefined) {
 
 /**
  * A plugin body whose screen is its own `frames/` directory: one lying rest,
- * each frame's bytes `<tag><n>`, so a screen says which body drew it.
+ * written with the JPEG bytes a test supplies, so a screen can tell which body
+ * drew it (and that the bytes are a decodable image).
  * @param {string} root
  * @param {string} id
- * @param {string} tag
+ * @param {Buffer} jpeg
  * @param {number} [frames]
  */
-function pluginWithFrames(root, id, tag, frames = 1) {
+function pluginWithFrames(root, id, jpeg, frames = 1) {
   const dir = join(root, id);
   mkdirSync(join(dir, 'frames', '320x240', 'rest-lie'), { recursive: true });
   for (let i = 0; i < frames; i++) {
-    writeFileSync(join(dir, 'frames', '320x240', 'rest-lie', `${String(i).padStart(3, '0')}.jpg`), `${tag}${i}`);
+    writeFileSync(join(dir, 'frames', '320x240', 'rest-lie', `${String(i).padStart(3, '0')}.jpg`), jpeg);
   }
   writeFileSync(join(dir, 'frames', 'manifest.json'), JSON.stringify({
     sizes: ['320x240'],
@@ -164,6 +167,17 @@ function pluginWithFrames(root, id, tag, frames = 1) {
     channels: ['audio-in', 'audio-out', 'screen'],
     display: { anims: id },
   })));
+}
+
+/**
+ * A solid-color JPEG in the one size these tests use.
+ * @param {{ r: number, g: number, b: number }} background
+ * @returns {Promise<Buffer>}
+ */
+function solidJpeg(background) {
+  return sharp({ create: { width: 320, height: 240, channels: 3, background } })
+    .jpeg()
+    .toBuffer();
 }
 
 /**
@@ -202,8 +216,13 @@ test('a body whose own frames are missing still connects, draws nothing, and say
   const s = await screen(port, a.token);
   const b = await body(port, a.token);
   await until(() => b.msgs.some((m) => m.state === 'LISTENING'));
-  await new Promise((r) => setTimeout(r, 150));
-  assert.deepEqual(s.frames, [], 'a missing source drew the builtin dog');
+  // No animator means no source; the screen is cleared rather than borrowing
+  // the builtin dog or leaving whatever the last body left up.
+  await until(() => s.frames.length > 0);
+  assert.equal(s.frames.length, 1, 'a missing source sends one blank, not the builtin dog');
+  assert.deepEqual([s.frames[0][0], s.frames[0][1]], [0xff, 0xd8], 'the blank is a real JPEG');
+  const blank = await sharp(s.frames[0]).raw().toBuffer();
+  assert.ok(blank.every((value) => value === 0), 'the blank frame is solid black');
   const said = lines.filter((line) => /no frames directory/.test(line));
   assert.equal(said.length, 1, `expected one line, got ${JSON.stringify(lines)}`);
   assert.match(said[0], /^\[a\] .*no frames directory for ghost-dog/);
@@ -214,8 +233,12 @@ test('a body whose own frames are missing still connects, draws nothing, and say
 test('two bodies with their own frames each stream their own, with no leak', async (t) => {
   const root = mkdtempSync(join(tmpdir(), 'plugin-frames-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  pluginWithFrames(root, 'dog-a', 'a');
-  pluginWithFrames(root, 'dog-b', 'b');
+  // Real, decodable JPEGs: the routing assertion is still byte equality, but
+  // the bytes are now what the firmware would actually receive.
+  const aJpeg = await solidJpeg({ r: 210, g: 20, b: 20 });
+  const bJpeg = await solidJpeg({ r: 20, g: 40, b: 210 });
+  pluginWithFrames(root, 'dog-a', aJpeg);
+  pluginWithFrames(root, 'dog-b', bJpeg);
   registerPlugins(loadPlugins(root).bodies);
   t.after(() => registerPlugins({}));
 
@@ -236,9 +259,49 @@ test('two bodies with their own frames each stream their own, with no leak', asy
   const ba = await body(port, a.token);
   const bb = await body(port, b.token);
   await until(() => sa.frames.length > 0 && sb.frames.length > 0);
-  assert.equal(sa.frames[0].toString(), 'a0');
-  assert.equal(sb.frames[0].toString(), 'b0');
+  assert.ok(sa.frames[0].equals(aJpeg), 'dog-a drew its own JPEG');
+  assert.ok(sb.frames[0].equals(bJpeg), 'dog-b drew its own JPEG');
   ba.ws.close(); bb.ws.close(); sa.ws.close(); sb.ws.close();
+  await server.close();
+});
+
+test('switching one screen to a body with a missing source clears the old dog', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'plugin-frames-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const red = await solidJpeg({ r: 200, g: 20, b: 20 });
+  pluginWithFrames(root, 'dog-red', red);
+  pluginWithoutFrames(root, 'ghost-dog');
+  registerPlugins(loadPlugins(root).bodies);
+  t.after(() => registerPlugins({}));
+
+  const chars = tempCharacters();
+  const a = chars.add('a', (cfg) => { cfg.body = { id: 'a', template: 'dog-red' }; });
+  const server = createBrainServer({
+    dir: chars.dir, fetch: fakeFetch(), sfx: new Map(), earcons: renderEarcons(),
+    makeEars: () => onceEars(), log: () => {},
+  });
+  const port = await server.listen(0);
+  // The screen outlives the body, as a panel does: it is the same socket that
+  // saw the dog and must now be cleared.
+  const s = await screen(port, a.token);
+  const first = await body(port, a.token);
+  await until(() => s.frames.length > 0);
+  assert.ok(s.frames[0].equals(red), 'the first body drew its own frame');
+  first.ws.close();
+  await new Promise((r) => first.ws.once('close', r));
+  await new Promise((r) => setTimeout(r, 50));   // let the old robot stop
+  const before = s.frames.length;
+
+  // The same character now follows a plugin whose frames are missing.
+  updateConfig(a.path, (cfg) => { cfg.body = { id: 'a', template: 'ghost-dog' }; });
+  const second = await body(port, a.token);
+  await until(() => s.frames.length > before);
+  const cleared = s.frames[before];
+  assert.deepEqual([cleared[0], cleared[1]], [0xff, 0xd8], 'the screen got a real JPEG');
+  const raw = await sharp(cleared).raw().toBuffer();
+  assert.ok(raw.every((value) => value === 0), 'the old dog was replaced by a solid blank');
+  assert.ok(!cleared.equals(red));
+  second.ws.close(); s.ws.close();
   await server.close();
 });
 

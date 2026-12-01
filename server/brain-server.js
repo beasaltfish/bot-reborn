@@ -187,7 +187,7 @@ export function createBrainServer(opts) {
       });
       // A resolved source is exactly one renderer's input: tarot draws the
       // deck, and both pet and a plugin's own frames draw through the pet
-      // animator. No source means neither, and the screen stays blank.
+      // animator. No source means neither; the screen is cleared below.
       /** @type {{ petFrames?: import('./pet/frames.js').PetFrames,
        *           tarotFrames?: import('./tarot/frames.js').TarotFrames }} */
       const frames = source?.kind === 'tarot'
@@ -195,6 +195,11 @@ export function createBrainServer(opts) {
         : source
           ? { petFrames: /** @type {import('./pet/frames.js').PetFrames} */ (source.frames) }
           : {};
+      // A body with no source owns a blank screen, not the last frame some
+      // earlier body left on the panel. The screen link draws a solid JPEG in
+      // each connected screen's size, so switching a screen to a body whose
+      // frames are missing clears the old dog instead of keeping it.
+      if (!source) void screen.blank(c.id);
       // Fresh ears per body: the VAD holds the last body's half sentence.
       const robot = startRobot(conn, {
         config: c.config,
