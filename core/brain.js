@@ -322,11 +322,14 @@ export const SYSTEM_PROMPT_PET = buildSystemPrompt({
  * A returning call, with the decision already made: `handler` is null when the
  * call may not run (the refusal is then the result the model reads), and `args`
  * are the arguments as judged — the walked arrays pruned element by element.
+ * `io` marks a plan whose handler is a command's ops, so a failure is traced the
+ * way the dispatch loop traces one even though the model also reads it.
  * @typedef {{
  *   handler: ((args: any, signal?: AbortSignal) => Promise<string> | string) | null,
  *   action: import('./bodies.js').Action | null,
  *   args: any,
  *   refusal: string[] | null,
+ *   io?: true,
  * }} ReturningPlan
  */
 
@@ -1086,6 +1089,7 @@ export class Brain {
         action,
         args: checked.args,
         refusal: null,
+        io: true,
       };
     }
     const handler = this.#returning[steps[0].verb] ?? this.#returning[call.name];
@@ -1099,9 +1103,7 @@ export class Brain {
    * schema — or whose program expands to no step at all — is not run; the model
    * reads the refusal as the result.
    * @param {{ name: string, args: any, rawArguments: string }} call
-   * @param {{ handler: ((args: any, signal?: AbortSignal) => Promise<string> | string) | null,
-   *           action: import('./bodies.js').Action | null,
-   *           args: any, refusal: string[] | null }} plan
+   * @param {ReturningPlan} plan
    * @param {AbortController} turn
    * @returns {Promise<string>}
    */
@@ -1115,7 +1117,12 @@ export class Brain {
     } catch (err) {
       // A thrown string is still a result to the model: `err.message` alone
       // made it read "error: undefined" and gave it nothing to say.
-      return `error: ${err instanceof Error ? err.message : String(err)}`;
+      const message = err instanceof Error ? err.message : String(err);
+      // An op that could not run is a line in the trace here too: the model
+      // reads the error as its result, but the person watching the brain needs
+      // the same sentence the dispatch loop leaves for every other io failure.
+      if (plan.io) this.#trace(`[turn] io failed — ${message}`);
+      return `error: ${message}`;
     }
   }
 

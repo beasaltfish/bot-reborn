@@ -168,6 +168,25 @@ test('until the body says configured, an op is refused and the trace says why', 
   }
 });
 
+test('a returning read refused before the ack is both the model’s error and a trace line', async (t) => {
+  registerPlugins({ 'my-servo': pluginBody({ id: 'my-servo', commands: [{ ...isPressedCommand, timeoutMs: 1000 }], resources: readResources }) });
+  t.after(() => registerPlugins({}));
+  const r = rig({ action: PRESSED_ACTION, fetchOpts: { tool: { name: 'pressed', args: {} }, once: true, reply: 'It is not configured.' } });
+  try {
+    await r.speak();
+    await until(() => r.fetch.calls.filter((c) => c.url.endsWith('/chat/completions')).length === 2, 3000,
+      () => `chats ${r.fetch.calls.filter((c) => c.url.endsWith('/chat/completions')).length}`);
+    const second = r.fetch.calls.filter((c) => c.url.endsWith('/chat/completions'))[1];
+    const tool = second.body.messages.find((/** @type {any} */ m) => m.role === 'tool');
+    assert.equal(tool.content, 'error: bridge is not configured', 'the model is told the read did not run');
+    await until(() => r.logged.some((l) => l.includes('[turn] io failed') && l.includes('bridge is not configured')), 3000,
+      () => `no refusal in ${JSON.stringify(r.logged)}`);
+    assert.deepEqual(cmds(r.sent), [], 'a refused op must not reach the wire');
+  } finally {
+    r.robot.stop();
+  }
+});
+
 test('a refused configure is logged, and ops stay refused', async (t) => {
   registerPlugins({ 'my-servo': pluginBody({ id: 'my-servo', commands: [isPressedCommand], resources: readResources }) });
   t.after(() => registerPlugins({}));
