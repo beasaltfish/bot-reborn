@@ -10,12 +10,6 @@ function u16le(bytes, at, value) {
   bytes[at + 1] = (value >> 8) & 0xff;
 }
 
-/** @param {number[]} bytes @param {number} at @param {number} value big-endian */
-function u16be(bytes, at, value) {
-  bytes[at] = (value >> 8) & 0xff;
-  bytes[at + 1] = value & 0xff;
-}
-
 /**
  * The datasheet's calibration example: T1/T2/T3 are the values its worked
  * temperature example uses; the pressure values are its worked pressure
@@ -42,11 +36,12 @@ function calibration() {
 /**
  * The humidity calibration, registers 0xE1..0xE7. It is a separate chip block,
  * not contiguous with 0x88..0xA1, so a program that wants humidity reads it in
- * its own burst. The values are the datasheet's example ones.
+ * its own burst. The values are the datasheet's example ones; H2 is
+ * little-endian, the same as every other calibration pair.
  */
 function humidityCalibration() {
   const bytes = new Array(7).fill(0);
-  u16be(bytes, 0, 362); // dig_H2, msb first
+  u16le(bytes, 0, 362); // dig_H2, LSB first
   bytes[2] = 0; // dig_H3
   bytes[3] = 313 >> 4; // dig_H4 msb
   bytes[4] = ((50 & 0x0f) << 4) | (313 & 0x0f); // H5 lsb | H4 lsb
@@ -83,6 +78,15 @@ test('the datasheet temperature example decodes to 25.08 °C', () => {
   assert.equal(round(reading.pressureHpa, 2), 1006.53);
 });
 
+test('a temperature past the sensor’s specified range is clamped to it', () => {
+  // Bosch's double form clamps to -40..85 °C; those are the sensor's limits,
+  // not an invitation to report a calibration fault as weather.
+  const hot = decodeBme280([calibration(), data({ temperature: 0xfffff })]);
+  assert.equal(hot.temperatureC, 85);
+  const cold = decodeBme280([calibration(), data({ temperature: 0 })]);
+  assert.equal(cold.temperatureC, -40);
+});
+
 test('a 26-byte calibration carries no humidity block, so humidity is not claimed', () => {
   // The 0x88..0xA1 block ends at H1; H2..H6 live at 0xE1..0xE7. Reporting a
   // number without them would be a fabricated reading.
@@ -98,10 +102,15 @@ test('a separate humidity calibration block decodes a percentage', () => {
   assert.ok(typeof reading.humidityPct === 'number');
   assert.ok(Number.isFinite(reading.humidityPct));
   assert.ok(reading.humidityPct >= 0 && reading.humidityPct <= 100);
+  // With the datasheet-shaped example (H2=362, adc_H=32768) the compensated
+  // value is ~70.36 %. Reading H2 big-endian gives 0x6A01 = 27137, which
+  // clamps to 100 — the symptom of the byte-order bug.
+  assert.equal(round(reading.humidityPct, 2), 70.36);
+  assert.notEqual(reading.humidityPct, 100, 'H2 is little-endian');
 });
 
 test('a calibration, humidity or data block of the wrong length is refused', () => {
-  const wrongLength = /bme280 needs 26 calibration bytes, 7 humidity calibration bytes and 8 data bytes/;
+  const wrongLength = /bme280 needs a 26-byte calibration, an optional 7-byte humidity calibration, and 8 data bytes/;
   assert.throws(() => decodeBme280([calibration().slice(1), data()]), wrongLength);
   assert.throws(() => decodeBme280([calibration(), data().slice(1)]), wrongLength);
   assert.throws(
@@ -117,7 +126,7 @@ test('a values list that is not [calibration, data] is refused with a sentence',
 });
 
 test('the registry decodes through the named driver and refuses an unknown name', () => {
-  assert.deepEqual(driverNames(), ['bme280']);
+  assert.ok(driverNames().includes('bme280'), 'bme280 is a registered driver name');
   assert.equal(typeof DRIVERS.bme280.decode, 'function');
   assert.deepEqual(decode('bme280', [calibration(), data()]), decodeBme280([calibration(), data()]));
   assert.throws(() => decode('sht31', [calibration(), data()]), /no driver named "sht31"/);

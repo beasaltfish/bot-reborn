@@ -18,6 +18,9 @@
 //   humidity calibration 0xE1..0xE7 (7 bytes) between them. The two calibration
 //   blocks are not contiguous on the chip, so a program that wants humidity
 //   makes three reads: 0x88 for 26 bytes, 0xE1 for 7, and 0xF7 for 8.
+//
+// Every calibration field is little-endian, the humidity block included: the
+// register pair's first byte is the LSB.
 
 const TEMP_PRESS_BYTES = 26;
 const HUMIDITY_BYTES = 7;
@@ -44,12 +47,6 @@ function u16(bytes, at) {
 /** @param {number[]} bytes @param {number} at */
 function s16(bytes, at) {
   const value = u16(bytes, at);
-  return value >= 0x8000 ? value - 0x10000 : value;
-}
-
-/** @param {number[]} bytes @param {number} at big-endian, the humidity block's order */
-function s16be(bytes, at) {
-  const value = (bytes[at] << 8) | bytes[at + 1];
   return value >= 0x8000 ? value - 0x10000 : value;
 }
 
@@ -106,7 +103,7 @@ export function decode(values) {
   }
   const blocks = blocksOf(values);
   if (!blocks) {
-    throw new Error('bme280 needs 26 calibration bytes, 7 humidity calibration bytes and 8 data bytes');
+    throw new Error('bme280 needs a 26-byte calibration, an optional 7-byte humidity calibration, and 8 data bytes');
   }
   const { calibration, humidityCalibration, data } = blocks;
 
@@ -132,7 +129,9 @@ export function decode(values) {
   const tVar1 = (adcT / 16384 - t1 / 1024) * t2;
   const tVar2 = ((adcT / 131072 - t1 / 8192) ** 2) * t3;
   const tFine = tVar1 + tVar2;
-  const temperatureC = round((tVar1 + tVar2) / 5120, 2);
+  // Bosch clamps the double form to the sensor's specified range; a temperature
+  // past it is a calibration fault, not an outdoor reading.
+  const temperatureC = round(clamp((tVar1 + tVar2) / 5120, -40, 85), 2);
 
   // Pressure, in Pa; out of the datasheet's own compensated range the bound is
   // the sensor's, not a guess at a reading.
@@ -160,7 +159,8 @@ export function decode(values) {
   // compensate humidity without it.
   let humidityPct = null;
   if (humidityCalibration) {
-    const h2 = s16be(humidityCalibration, 0);
+    // H2 is little-endian like T1..P9: 0xE1 is the LSB, 0xE2 the MSB.
+    const h2 = s16(humidityCalibration, 0);
     const h3 = humidityCalibration[2];
     const h4 = s8(humidityCalibration[3]) * 16 + (humidityCalibration[4] & 0x0f);
     const h5 = s8(humidityCalibration[5]) * 16 + (humidityCalibration[4] >> 4);
