@@ -947,8 +947,11 @@ describe('BodyTab: save any body as a new body', () => {
 
   /** A brain that lists nothing, accepts one save, and lists the saved body
    * afterwards. `refreshFails` is a brain that wrote the body but cannot read
-   * the list back. */
-  const saveFetch = ({ refreshFails = false }: { refreshFails?: boolean } = {}) => {
+   * the list back; `listsSaved: false` is a list that comes back without it. */
+  const saveFetch = ({ refreshFails = false, listsSaved = true }: {
+    refreshFails?: boolean;
+    listsSaved?: boolean;
+  } = {}) => {
     const calls: Array<{ method: string; path: string }> = [];
     let reads = 0;
     let saved = false;
@@ -960,7 +963,7 @@ describe('BodyTab: save any body as a new body', () => {
       if (path === '/api/bodies') {
         reads += 1;
         if (reads > 1 && refreshFails) return answer(false, {});
-        return answer(true, saved ? [SAVED_PET] : []);
+        return answer(true, saved && listsSaved ? [SAVED_PET] : []);
       }
       if (path === '/api/bodies/save') {
         saved = true;
@@ -1006,9 +1009,20 @@ describe('BodyTab: save any body as a new body', () => {
     expect(sent.display).toEqual(TEMPLATES.tarot.display);
     expect(sent.constraints).toEqual(TEMPLATES.tarot.constraints);
     // A manifest needs a parts list and a template names its bill of materials
-    // in its ways: the required gear travels, the optional wand does not.
-    expect(sent.parts).toEqual(['board', 'mic', 'amp', 'screen']);
+    // in its ways: the required gear travels as the catalogue's part ids, and
+    // the optional wand does not travel at all.
+    expect(sent.parts).toEqual(['esp32', 'inmp441', 'max98357a', 'ssd1306']);
     expect(sent).not.toHaveProperty('template');
+  });
+
+  it('saves a pet with the catalogue parts its ways name', async () => {
+    saveFetch();
+    renderTab(detail('pet'));
+    await saveAs(/Pins and examples of pet/, 'my-pet');
+    const call = (globalThis.fetch as any).mock.calls.find((entry: any[]) => String(entry[0]) === '/api/bodies/save');
+    const sent = JSON.parse(call[1].body);
+    // The shopping-list vocabulary is not the simulator's: "board" is an esp32.
+    expect(sent.parts).toEqual(['esp32', 'inmp441', 'max98357a', 'ssd1306']);
   });
 
   it('after a save refreshes the registry, then switches the character to the saved body', async () => {
@@ -1034,12 +1048,26 @@ describe('BodyTab: save any body as a new body', () => {
     expect(refreshedAt).toBeGreaterThan(savedAt);
   });
 
-  it('a failed refresh writes nothing and says the page could not reload it', async () => {
+  it('a failed refresh writes nothing and says the body was saved but not reloaded', async () => {
     saveFetch({ refreshFails: true });
     const update = vi.fn();
     renderTab(detail('pet'), update);
     await saveAs(/Pins and examples of pet/, 'my-pet');
-    expect(await screen.findByRole('alert')).toHaveTextContent(/could not reload/i);
+    // The save did happen, so "could not install" would be false: the sentence
+    // names the save and the reload.
+    expect(await screen.findByRole('alert'))
+      .toHaveTextContent(/saved, but this page could not reload it/i);
+    expect(screen.queryByText(/installed, but this page could not reload it/i)).toBeNull();
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it('does not switch to a saved body the refreshed list does not carry', async () => {
+    saveFetch({ listsSaved: false });
+    const update = vi.fn();
+    renderTab(detail('pet'), update);
+    await saveAs(/Pins and examples of pet/, 'my-pet');
+    expect(await screen.findByRole('alert'))
+      .toHaveTextContent(/saved, but this page could not reload it/i);
     expect(update).not.toHaveBeenCalled();
   });
 
@@ -1048,5 +1076,16 @@ describe('BodyTab: save any body as a new body', () => {
     expect(screen.getByText(/Pins and examples of none/)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Save as a new body' })).toBeDisabled();
     expect(screen.getByText(/at least one example action/i)).toBeInTheDocument();
+  });
+
+  it('keeps the save disabled for a body with no catalogue parts, and says why', () => {
+    // The dry run is reached through no hardware at all: there is nothing for
+    // the server's `parts` list, and the POST would be refused.
+    const calls = saveFetch();
+    renderTab(detail('dry-run'));
+    expect(screen.getByText(/Pins and examples of dry-run/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Save as a new body' })).toBeDisabled();
+    expect(screen.getByText(/no parts to save/i)).toBeInTheDocument();
+    expect(calls.some((call) => call.path === '/api/bodies/save')).toBe(false);
   });
 });

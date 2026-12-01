@@ -138,8 +138,9 @@ export function BodyTab({ detail, update }: { detail: Detail; update(p: Patch): 
   const [installing, setInstalling] = useState<string | null>(null);
   /** A failed step in the module panel: the sentence the brain sent, or '' when
    * it sent none, plus whether the install itself worked but this page could not
-   * re-read the body. `null` means no failure to show. */
-  const [failure, setFailure] = useState<{ text: string; refresh: boolean } | null>(null);
+   * re-read the body, and whether the step was a save rather than an install —
+   * the two say different things. `null` means no failure to show. */
+  const [failure, setFailure] = useState<{ text: string; refresh: boolean; saved?: true } | null>(null);
   /** The body waiting for the person to say yes to its examples, and which card
    * asked: a module and a plugin body can be the same id, and the question must
    * appear once, under the button that was clicked. A dialog the page draws
@@ -177,9 +178,9 @@ export function BodyTab({ detail, update }: { detail: Detail; update(p: Patch): 
   /**
    * After the editor saves a new body: re-read `/api/bodies` and register it,
    * then make the character follow it. The refresh comes first because the
-   * switch names an id this page has not resolved yet; a refresh that failed
-   * leaves the character where it was rather than pointing at a body the page
-   * cannot draw.
+   * switch names an id this page has not resolved yet; a list that failed, or
+   * one that does not carry the saved body, leaves the character where it was
+   * rather than pointing at a body the page cannot draw.
    *
    * Everything the old body overrode is removed in the same write: the saved
    * file is the whole body now, so its actions, triggers and display are the
@@ -188,9 +189,12 @@ export function BodyTab({ detail, update }: { detail: Detail; update(p: Patch): 
   const followSaved = async (id: string) => {
     setFailure(null);
     setPendingExamples(null);
+    // A refusal about the body this character is leaving has no business under
+    // the body it just saved.
+    setNotice(null);
     const entries = await refreshBodies();
-    if (!entries) {
-      setFailure({ text: '', refresh: true });
+    if (!entries || !entries.some((entry) => entry.id === id)) {
+      setFailure({ text: '', refresh: true, saved: true });
       return;
     }
     setNotice({ text: t('bodySavedPairAgain'), cleared: false });
@@ -439,7 +443,7 @@ export function BodyTab({ detail, update }: { detail: Detail; update(p: Patch): 
       {failure !== null && (
         <p className="error" role="alert">
           {failure.refresh
-            ? t('moduleRefreshFailed')
+            ? (failure.saved ? t('bodyRefreshFailed') : t('moduleRefreshFailed'))
             : failure.text.trim() === ''
               ? t('moduleInstallFailed')
               : `${t('moduleInstallFailed')} ${failure.text}`}
@@ -556,7 +560,7 @@ export function BodyTab({ detail, update }: { detail: Detail; update(p: Patch): 
         <BodyManifestEditor
           key={`manifest-${chosen}`}
           body={effective}
-          manifest={(effective as BenchBody).manifest ?? plugins.find((p) => p.id === chosen)?.manifest}
+          manifest={(effective as BenchBody).manifest}
           resources={effective.resources ?? []}
           commands={effective.commands ?? []}
           actions={effective.actions}

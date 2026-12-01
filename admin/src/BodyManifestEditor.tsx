@@ -63,14 +63,32 @@ function carried(manifest: Record<string, any>): Record<string, any> {
 }
 
 /**
- * The bill of materials a body names in its ways. A saved manifest needs a
- * non-empty `parts` list, and a template has no manifest of its own — its
- * shopping list is the `needs` of its ways, with the optional gear (the wand)
- * offered rather than required.
+ * The catalogue part each need stands for. A template names its gear in the
+ * shopping list's words; a manifest's `parts` are the simulator's ids, so the
+ * two vocabularies meet here and nowhere else.
+ */
+const PART_OF: Record<string, string> = {
+  board: 'esp32',
+  mic: 'inmp441',
+  amp: 'max98357a',
+  screen: 'ssd1306',
+  toy: 'toy',
+  wand: 'mpu6050',
+};
+
+/**
+ * The bill of materials a body names in its ways, as catalogue part ids. A
+ * saved manifest needs a non-empty `parts` list, and a template has no manifest
+ * of its own — its shopping list is the `needs` of its ways, with the optional
+ * gear (the wand) offered rather than required. A need with no catalogue part
+ * is skipped rather than written as a name the simulator cannot seat.
  */
 function partsOf(body: Body): string[] {
   const needs = body.ways.flatMap((way) => way.needs ?? []);
-  return [...new Set(needs.filter((need) => !need.optional).map((need) => need.part))];
+  return [...new Set(needs
+    .filter((need) => !need.optional)
+    .filter((need) => Object.hasOwn(PART_OF, need.part))
+    .map((need) => PART_OF[need.part]))];
 }
 
 /**
@@ -98,6 +116,9 @@ export function BodyManifestEditor({ body, manifest, resources, commands, action
   // A body with no example action is a body the model has no tool for; the save
   // says so before the brain has to.
   const examples = actions.filter((action) => Array.isArray(action.run) && action.run.length > 0);
+  // `parts` is the manifest's own list; a body with none (a template) names its
+  // bill of materials in its ways. Both the save and the disabled reason read it.
+  const catalogueParts = parts.length > 0 ? parts : partsOf(body);
 
   /** @param {number} index @param {number} gpio */
   const changePin = (index: number, gpio: number) => {
@@ -134,22 +155,20 @@ export function BodyManifestEditor({ body, manifest, resources, commands, action
     setSaved(null);
     if (id.trim() === '') { setFailure(t('manifestNeedsId')); return; }
     if (examples.length === 0) { setFailure(t('manifestNeedsExample')); return; }
-    // Merge the edits into the manifest as it came in. A field this form does
-    // not edit is not rebuilt from the resolved body: behaviors, ending,
-    // adoptable, display and constraints belong to the file, and a default the
-    // body resolution invented must not be written back as if authored.
+    // The server refuses a manifest with no parts, so the page says it first.
+    if (catalogueParts.length === 0) { setFailure(t('manifestNeedsParts')); return; }
+    // Merge the edits into the manifest as it came in. With a manifest, a field
+    // this form does not edit is not rebuilt from the resolved body: behaviors,
+    // ending, adoptable, display and constraints belong to the file, and a
+    // default the body resolution invented must not be written back as if
+    // authored. Without one (a template, an older brain, or a body registered
+    // by hand), the effective body is the only copy there is, so its sections
+    // travel.
     const source = manifest ? carried(manifest) : {
       ...unedited(body),
-      // No manifest to merge into (a template, an older brain, or a body
-      // registered by hand): the effective body is the only copy there is, so
-      // what its card promised has to travel. `resources` and `parts` arrive as
-      // props above; these are the sections the form does not edit.
       capabilities: body.capabilities,
       ways: body.ways,
       channels: body.channels,
-      ...(body.display !== undefined ? { display: structuredClone(body.display) } : {}),
-      ...(body.constraints !== undefined ? { constraints: structuredClone(body.constraints) } : {}),
-      ...(body.note !== undefined ? { note: structuredClone(body.note) } : {}),
       ...(body.triggers ? { triggers: body.triggers } : {}),
     };
     // A flat v1 file folds into the sections; a sectioned file keeps its own
@@ -174,7 +193,7 @@ export function BodyManifestEditor({ body, manifest, resources, commands, action
       ...source,
       id: id.trim(),
       label: { en: labelOf(body, 'en'), zh: labelOf(body, 'zh') },
-      parts: parts.length > 0 ? [...parts] : partsOf(body),
+      parts: [...catalogueParts],
       hardware,
       tools,
       ...(wiring ? { wiring: wiringFor() } : {}),
@@ -241,11 +260,13 @@ export function BodyManifestEditor({ body, manifest, resources, commands, action
       <p className="hint">
         {examples.length === 0
           ? t('manifestNeedsExample')
-          : t('manifestExamples').replace('{n}', String(examples.length))}
+          : catalogueParts.length === 0
+            ? t('manifestNeedsParts')
+            : t('manifestExamples').replace('{n}', String(examples.length))}
       </p>
       {failure && <p className="error">{failure}</p>}
       {saved && <p className="hint">{t('manifestSaved').replace('{id}', saved)}</p>}
-      <button type="button" disabled={busy || examples.length === 0} onClick={save}>
+      <button type="button" disabled={busy || examples.length === 0 || catalogueParts.length === 0} onClick={save}>
         {t('manifestSave')}
       </button>
     </details>
