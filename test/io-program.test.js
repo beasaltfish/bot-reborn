@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { IO_OPS, commandProblem, expandCommand } from '../core/io-program.js';
+import motorBody from '../sim/bodies/motor-driver-basics/body.json' with { type: 'json' };
+import stripBody from '../sim/bodies/status-light-strip/body.json' with { type: 'json' };
 
 const resources = [
   { kind: 'gpio', name: 'sig', gpio: 5, direction: 'output', safe: 0 },
@@ -579,4 +581,119 @@ test('a __proto__ key is copied as data, not as a prototype', () => {
   assert.deepEqual(ops[0].args.pin, 5);
   assert.equal(Object.getPrototypeOf(ops[0].args), Object.prototype);
   assert.equal(/** @type {any} */ ({}).polluted, undefined);
+});
+
+// --- device.write payloads --------------------------------------------------
+
+const strip = { kind: 'device', name: 'strip', driver: 'ws2812', part: 'ws2812-strip', din: 6 };
+const motor = { kind: 'device', name: 'motor', driver: 'tb6612fng', part: 'tb6612fng', ain1: 4, ain2: 5, pwma: 6 };
+/** A sampled device with no write contract: its payload is not ours to guess. */
+const sensor = { kind: 'device', name: 'sensor', driver: 'bme280', part: 'bme280' };
+const devices = [...resources, strip, motor, sensor];
+
+/** @param {string} device @param {Record<string, unknown>} args */
+const write = (device, args) => /** @type {import('../core/io-program.js').Command} */ ({
+  name: 'write', timeoutMs: 500,
+  run: [{ op: 'device.write', args: { device, ...args } }],
+});
+
+test('a valid device write expands to the payload it was given', () => {
+  const pixels = [[0, 160, 40], [10, 20, 30]];
+  const frame = write('strip', { pixels });
+  assert.equal(commandProblem(frame, devices), null);
+  assert.deepEqual(expandCommand(frame, {}, devices).ops, [
+    { op: 'device.write', args: { device: 'strip', pixels }, timeoutMs: 500 },
+  ]);
+
+  const spin = write('motor', { direction: 'forward', speed: 0.6, load: 'idle' });
+  assert.equal(commandProblem(spin, devices), null);
+  assert.deepEqual(expandCommand(spin, {}, devices).ops, [
+    { op: 'device.write', args: { device: 'motor', direction: 'forward', speed: 0.6, load: 'idle' }, timeoutMs: 500 },
+  ]);
+});
+
+test('a malformed device write is refused at load and does not expand', () => {
+  /** @param {string} device @param {Record<string, unknown>} args @param {RegExp} pattern */
+  const refuse = (device, args, pattern) => {
+    const command = write(device, args);
+    assert.match(commandProblem(command, devices) ?? '', pattern, JSON.stringify(args));
+    const { ops, drop } = expandCommand(command, {}, devices);
+    assert.deepEqual(ops, [], JSON.stringify(args));
+    assert.match(drop ?? '', pattern, JSON.stringify(args));
+  };
+
+  refuse('strip', { pixels: Array.from({ length: 61 }, () => [0, 0, 0]) }, /pixels of 1\.\.60/);
+  refuse('strip', { pixels: [[0, 160]] }, /whole numbers 0\.\.255/);
+  refuse('strip', { pixels: [[0, 160, 256]] }, /whole numbers 0\.\.255/);
+  refuse('strip', { pixels: 'green' }, /pixels of 1\.\.60/);
+  refuse('strip', {}, /pixels of 1\.\.60/);
+
+  refuse('motor', { direction: 'sideways', speed: 0.5 }, /direction/);
+  refuse('motor', { direction: 'forward', speed: 1.1 }, /speed must be a finite number 0\.\.1/);
+  refuse('motor', { direction: 'forward', speed: 0.5, load: 'heavy' }, /load must be idle, load or stall/);
+});
+
+test('a device write to a driver with no write contract is refused', () => {
+  // The same resource still samples: only writing is outside the contract.
+  const sample = /** @type {import('../core/io-program.js').Command} */ ({
+    name: 'read', timeoutMs: 500, returns: true,
+    run: [{ op: 'device.sample', args: { device: 'sensor' } }],
+  });
+  assert.equal(commandProblem(sample, devices), null);
+  assert.match(
+    commandProblem(write('sensor', { direction: 'forward' }), devices) ?? '',
+    /driver "bme280" has no device\.write contract/,
+  );
+});
+
+test('a substituted device payload is checked again after substitution', () => {
+  const command = write('motor', { direction: '$direction', speed: '$speed' });
+  assert.equal(commandProblem(command, devices), null);
+  assert.deepEqual(expandCommand(command, { direction: 'forward', speed: 0.5 }, devices).ops, [
+    { op: 'device.write', args: { device: 'motor', direction: 'forward', speed: 0.5 }, timeoutMs: 500 },
+  ]);
+
+  for (const [given, pattern] of /** @type {[Record<string, unknown>, RegExp][]} */ ([
+    [{ direction: 'sideways', speed: 0.5 }, /direction/],
+    [{ direction: 'forward', speed: 1.1 }, /speed must be a finite number 0\.\.1/],
+    [{ direction: 'forward', speed: 'fast' }, /speed must be a finite number 0\.\.1/],
+  ])) {
+    const { ops, drop } = expandCommand(command, given, devices);
+    assert.deepEqual(ops, [], JSON.stringify(given));
+    assert.match(drop ?? '', pattern, JSON.stringify(given));
+  }
+
+  // The optional load is judged on the value that arrives, not the reference.
+  const loaded = write('motor', { direction: 'forward', speed: 0.5, load: '$load' });
+  assert.equal(commandProblem(loaded, devices), null);
+  assert.deepEqual(expandCommand(loaded, { load: 'idle' }, devices).ops, [
+    { op: 'device.write', args: { device: 'motor', direction: 'forward', speed: 0.5, load: 'idle' }, timeoutMs: 500 },
+  ]);
+  assert.match(
+    expandCommand(loaded, { load: 'heavy' }, devices).drop ?? '',
+    /load must be idle, load or stall/,
+  );
+
+  // A strip frame supplied whole is held to the same bound after substitution.
+  const frame = write('strip', { pixels: '$pixels' });
+  assert.equal(commandProblem(frame, devices), null);
+  assert.deepEqual(expandCommand(frame, { pixels: [[1, 2, 3]] }, devices).ops, [
+    { op: 'device.write', args: { device: 'strip', pixels: [[1, 2, 3]] }, timeoutMs: 500 },
+  ]);
+  assert.match(
+    expandCommand(frame, { pixels: new Array(61).fill([0, 0, 0]) }, devices).drop ?? '',
+    /pixels of 1\.\.60/,
+  );
+});
+
+test('the two shipped write bodies still load and expand', () => {
+  /** @type {[any, string][]} */
+  const shipped = [[stripBody, 'strip'], [motorBody, 'driver']];
+  for (const [body, device] of shipped) {
+    const command = /** @type {any} */ (body.commands[0]);
+    assert.equal(commandProblem(command, /** @type {any} */ (body.resources)), null, body.id);
+    const { ops, drop } = expandCommand(command, {}, /** @type {any} */ (body.resources));
+    assert.equal(drop, undefined, body.id);
+    assert.deepEqual(ops.map((op) => [op.op, op.args.device]), [['device.write', device]], body.id);
+  }
 });

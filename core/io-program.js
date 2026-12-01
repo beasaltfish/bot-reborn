@@ -24,6 +24,7 @@
 import { expectationOf, fitsSchema } from './schema.js';
 import { MAX_PULSE_US } from './protocol.js';
 import { driverInputs } from './drivers/index.js';
+import { deviceWriteProblem } from './device-writes.js';
 
 /** @typedef {{ name: string, args?: object, run: OpStep[], returns?: true, timeoutMs: number }} Command */
 /** @typedef {{ op: string, args: Record<string, unknown> }} OpStep */
@@ -128,6 +129,21 @@ function resourceNamed(resources, name) {
  */
 function isRuntimeArg(value) {
   return typeof value === 'string' && value.startsWith('$') && value.length > 1;
+}
+
+/**
+ * Whether any part of a value is a whole `$argument` still to resolve. A
+ * `device.write` payload may hold one anywhere — `speed: "$speed"`, `pixels:
+ * "$pixels"` — so its contract is deferred whole rather than per field: half
+ * the payload judged now and half at call time is a bound nobody can read.
+ * @param {unknown} value
+ * @returns {boolean}
+ */
+function holdsRuntimeArg(value) {
+  if (isRuntimeArg(value)) return true;
+  if (Array.isArray(value)) return value.some(holdsRuntimeArg);
+  if (typeof value === 'object' && value !== null) return Object.values(value).some(holdsRuntimeArg);
+  return false;
 }
 
 /**
@@ -282,11 +298,24 @@ function checkStep(step, resources) {
   }
 
   // A device op names a semantic resource, not a pin: the driver decides what
-  // the sample means. The loader has already checked its driver and bus.
+  // the sample means. The loader has already checked its driver and bus. A
+  // write also names its driver's payload contract; a `$argument` in it is
+  // deferred to `expandCommand`, which asks the same contract again.
   if (op === 'device.sample' || op === 'device.measure' || op === 'device.write') {
     const device = resourceNamed(resources, args.device);
     if (!device) return { problem: `device "${String(args.device)}" is not declared` };
     if (device.kind !== 'device') return { problem: `resource "${device.name}" is not a device` };
+    if (op === 'device.write') {
+      const driver = device.driver;
+      if (typeof driver !== 'string' || driver === '') {
+        return { problem: `resource "${device.name}" names no driver to write through` };
+      }
+      const { device: _device, ...payload } = args;
+      if (!holdsRuntimeArg(payload)) {
+        const problem = deviceWriteProblem(driver, payload);
+        if (problem) return { problem };
+      }
+    }
     return { resource: device };
   }
   const target = targetOf(step, resources, WRITES.has(op));
@@ -596,6 +625,10 @@ export function expandCommand(command, given, resources) {
       const { value: data, missing } = dataArgs(step.args ?? {}, values);
       if (missing) return { ops: [], drop: `argument "${missing}" is missing` };
       const { device: _device, ...payload } = data;
+      // The values that will actually reach the model: a literal was judged at
+      // load, a `$argument` only now. A refusal drops the whole call.
+      const problem = deviceWriteProblem(/** @type {string} */ (resource.driver), payload);
+      if (problem) return { ops: [], drop: problem };
       ops.push({ op, args: { device: resource.name, ...payload }, timeoutMs: command.timeoutMs });
       continue;
     }
