@@ -277,9 +277,13 @@ describe('typed resources', () => {
     const sda = screen.getByLabelText(/sda \(env\)/);
     await userEvent.clear(sda);
     await userEvent.type(sda, '10');
+    // An i2c row names its decoder: the loader refuses a driver this brain
+    // does not have, so the select offers only the ones it does.
+    await userEvent.selectOptions(screen.getByLabelText(/driver \(env\)/), 'bme280');
     await userEvent.click(screen.getByRole('button', { name: 'Save as a new body' }));
     const body = sent();
     expect(body.hardware.resources[1].sda).toBe(10);
+    expect(body.hardware.resources[1].driver).toBe('bme280');
     expect(body.wiring.links).toEqual([{ a: 'esp:GPIO5', b: 'led:A' }]);
   });
 

@@ -27,6 +27,7 @@
 // pins, so a pin change is a number in this table, not a drag on the canvas.
 import { useRef, useState } from 'react';
 import { labelOf } from '../../core/bodies.js';
+import { driverNames } from '../../core/drivers/index.js';
 import { manifestProblem, normalizeManifest } from '../../core/plugin-manifest.js';
 import { profileById } from '../../sim/devices/profiles.js';
 import { PARTS } from '../../sim/parts.js';
@@ -540,6 +541,16 @@ export function BodyManifestEditor({ body, manifest, resources, commands, action
                       value={resource.speed ?? ''}
                       onChange={(e) => edit(uid, { speed: Number(e.target.value) || undefined })}
                     />
+                  </label>
+                  <label>
+                    {`${t('manifestDriver')} (${name})`}
+                    <select
+                      value={resource.driver ?? ''}
+                      onChange={(e) => edit(uid, { driver: e.target.value === '' ? undefined : e.target.value })}
+                    >
+                      <option value="">{t('manifestDriverNone')}</option>
+                      {driverNames().map((driver) => <option key={driver} value={driver}>{driver}</option>)}
+                    </select>
                   </label>
                 </>
               )}

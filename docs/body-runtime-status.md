@@ -69,8 +69,9 @@ rebuild the context from the diff.
   left alone: `display: null` would remove the display itself, animation
   included, not just an override.
 - The editor's hardware rows cover `gpio` (pin 0..48, direction, and a safe
-  level for an output), `i2c` (sda/scl 0..48, address 0..127, optional speed)
-  and `adc` (pin, optional attenuation); Add picks a kind and Remove deletes
+  level for an output), `i2c` (sda/scl 0..48, address 0..127, optional speed
+  and driver — the list is the brain's own decoders) and `adc` (pin, optional
+  attenuation); Add picks a kind and Remove deletes
   the row. A new row avoids the `esp32-s3-bot-reborn` profile's reserved pins,
   an ADC takes a pin from its `adcPins`, and i2c prefers the profile's first
   bus (GPIO1/2). Changing a gpio pin moves its `esp:GPIO<n>` wire; moving an
