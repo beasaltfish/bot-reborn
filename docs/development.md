@@ -362,10 +362,13 @@ at startup and shared by every character. Any other name is a body's own source,
 read from the `frames/` directory inside that body's directory — beside its
 `body.json` (`~/.bot-reborn/bodies/<dir>/frames/`; `<dir>` is the directory
 entry the loader read, which may differ from the body's id). `server/plugin-bodies.js`
-records the path on the body (`framesDir`) only after finding the directory
-itself, never from a path a manifest wrote, so a custom name cannot point the
-brain at another body's files. A custom source is drawn by the pet animator
-because the directory is in the pet's format:
+records the path on the body (`framesDir`) after finding the directory itself,
+never from a path a manifest wrote, so a custom name cannot point the brain at
+another body's files. The path is recorded even when the plugin's default
+`display.anims` is a built-in, so a character can override the source to the
+plugin's own frames; the resolver ignores it while the effective anims is
+`pet` or `tarot`. A custom source is drawn by the pet animator because the
+directory is in the pet's format:
 
 ```
 frames/
@@ -384,12 +387,24 @@ An animation is loaded only when every frame exists at every size the manifest
 lists, because half an animation would stutter — a missing file leaves that
 animation out with one line, and the rest still load.
 
+A custom frame set is author-written data, so the loader treats every name as a
+path segment: a size key must look like `320x240`, an animation name like
+`rest-lie`, and a frame like `000.jpg`. The resolved path must stay inside the
+frames directory, and only regular files are read — a symlink or a directory at
+a frame's path is not a frame. The read happens on the connection that first
+needs the source, synchronously, with a total budget of 200 files and 8 MB per
+set; a set over that is refused with one line rather than stalling the brain.
+The repository's built-in dog is trusted art loaded at boot and has a higher
+ceiling of its own.
+
 A missing custom frame set is not a crash: the body connects and answers, the
-pet animator simply never starts, the screen stays blank, and one line says why
-(`screen: no frames directory for <name> — the screen will stay blank`, the
-manifest loader's sentence, or `… has no animations …`). The answer is cached
-with the body's frames, so a reconnect does not repeat the line, and a missing
-source never falls back to the built-in dog. `pet` and `tarot` are the only
+pet animator simply never starts, the screen is cleared to a solid JPEG, and one
+line says why (`screen: no frames directory for <name> — the screen will stay
+blank`, the manifest loader's sentence, or `… has no animations …`). The answer
+is cached with the body's frames, so a reconnect does not repeat the line, and a
+missing source never falls back to the built-in dog. The cache is not evicted in
+this slice: after replacing a frame set that loaded or failed, restart the brain
+to read the new files. `pet` and `tarot` are the only
 display art committed to this repository; a plugin brings its own `frames/`, and
 no custom frame set ships here. The admin shows the effective source and where
 those files go and offers no upload — the page cannot write the `frames/`
