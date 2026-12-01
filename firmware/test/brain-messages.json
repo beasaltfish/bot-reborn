@@ -11,6 +11,7 @@
   { "text": "{\"type\":\"pong\"}", "type": "pong" },
   { "text": "{\"type\":\"configure\",\"capabilities\":[\"hear\",\"speak\"],\"channels\":[\"audio-in\",\"audio-out\"],\"resources\":[{\"kind\":\"gpio\",\"name\":\"led\",\"gpio\":5,\"direction\":\"output\",\"safe\":0},{\"kind\":\"i2c\",\"name\":\"env\",\"sda\":21,\"scl\":22,\"address\":118},{\"kind\":\"adc\",\"name\":\"light\",\"gpio\":34,\"atten\":11}]}", "type": "configure" },
   { "text": "{\"type\":\"configure\",\"capabilities\":[],\"channels\":[],\"resources\":[]}", "type": "configure" },
+  { "text": "{\"type\":\"configure\",\"capabilities\":[],\"channels\":[],\"resources\":[] ", "type": null },
   { "text": "{\"type\":\"cmd\",\"id\":1,\"op\":\"pin.write\",\"args\":{\"pin\":5,\"level\":1},\"safe\":0,\"timeoutMs\":200}", "type": "cmd" },
   { "text": "{\"type\":\"cmd\",\"id\":2,\"op\":\"pin.read\",\"args\":{\"pin\":4},\"timeoutMs\":200}", "type": "cmd" },
   { "text": "{\"type\":\"cmd\",\"id\":3,\"op\":\"pwm\",\"args\":{\"pin\":5,\"us\":1450},\"safe\":0,\"timeoutMs\":200}", "type": "cmd" },

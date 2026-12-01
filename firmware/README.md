@@ -226,23 +226,29 @@ as symptom, cause and fix.
 
 ## Bridge (protocol 3)
 
-`components/body_logic` carries the C half of the bridge contract:
-`proto_parse` reads one `cmd` and `proto_result_value`/`proto_result_error`
-write the answer; `bridge_io` keeps the small pin allowlist and restores each
-output's `safe` on disconnect. It is host-tested in `test_proto`,
-`test_bridge_io` and `test_bridge_loop`, and `test/brain-messages.json` is
-judged by `core/protocol.js` too.
+`components/body_logic` carries the C half of the bridge contract, and its
+host slice is done: `proto_parse` keeps one `configure` whole and reads the six
+`cmd` op names and their args; `proto_configured`, `proto_result_value`,
+`proto_result_error` and `proto_result_bytes` write the answers;
+`bridge_config_parse` turns the configure JSON into a bounded pin/i2c/adc
+table (23-byte names, reserved and duplicate pins refused whole); `bridge_io`
+keeps the small pin allowlist and restores each output's `safe` on disconnect.
+It is host-tested in `test_proto`, `test_bridge_config`, `test_bridge_io` and
+`test_bridge_loop`, and `test/brain-messages.json` is judged by
+`core/protocol.js` too.
 
-The C half implements the pin ops only. The simulator's `device.sample`,
-`device.measure` and `device.write` are not in `bridge_io`; a real bridge would
-need a driver table for `bme280`, `hc-sr04`, `tb6612fng` and `ws2812`.
+`bridge_io` still executes the pin ops only. The simulator's `device.sample`,
+`device.measure` and `device.write` are not in `bridge_io`, and they are stage
+4; a real bridge would need a driver table for `bme280`, `hc-sr04`,
+`tb6612fng` and `ws2812`.
 
 What is not written is the ESP-IDF app that connects those calls to
-`driver/gpio.h`, Wi-Fi and the WebSocket link. The shipped body firmware still
-says protocol 2 and has no `cmd`, so a plugin body is still rejected with
-`bridge` on a real board. A bridge app must not initialise the body's motors,
-audio or screen: its GPIO allowlist is the permission slip, and a pin it does
-not name is refused.
+`driver/gpio.h`, the LEDC pwm, the i2c/adc drivers, Wi-Fi and the WebSocket
+link: `link.c`/`main.c` do not handle `configure`/`cmd` yet. The shipped body
+firmware still says protocol 2 and has no `cmd`, so a plugin body is still
+rejected with `bridge` on a real board. A bridge app must not initialise the
+body's motors, audio or screen: its GPIO allowlist is the permission slip, and
+a pin it does not name is refused.
 
 ## Tests
 

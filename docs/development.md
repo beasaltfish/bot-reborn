@@ -191,9 +191,16 @@ microcontroller can walk them without allocating. The body answers
 logs once and does not retry. **Only `ok: true` opens the gate**: before it
 arrives an op is refused with `bridge is not configured`, and the turn's trace
 says so. A protocol-2 body never sees a `configure` and is ready as before.
-The shared C vectors in `firmware/test/brain-messages.json` do not carry
-`configure`/`configured` yet, because the ESP32 parser is unchanged in stage
-3a; the JS cases in `test/protocol-bridge.test.js` cover them until 3b.
+The shared C vectors in `firmware/test/brain-messages.json` now carry
+`configure` and the six `cmd` shapes, and `proto_parse` agrees with
+`core/protocol.js` on every one (a malformed configure is no message). The
+resource table is a second, host-tested step: `bridge_config.c` turns the
+whole `configure` JSON into a bounded pin/i2c/adc table and refuses one bad
+entry whole (`test_bridge_config.c`). `configured` is brain-ward, so it is
+pinned as a body frame in `test/firmware-vectors.test.js` and by exact output
+in `test_proto.c`. What is still pending is the ESP-IDF app slice: handling
+`configure`/`cmd` in `link.c`/`main.c`, the pwm/i2c/adc backends, flashing and
+real-board acceptance.
 
 The simulator answers both: the board runtime (`sim/firmware/runtime.js`)
 installs the table and then acks `configure`, `sim/main.js` stores the table it
