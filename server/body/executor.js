@@ -54,20 +54,29 @@ const MAX_IO_ID = 255;
  * — it does not queue, it only refuses when all 255 ids are somehow taken.
  */
 export class IoExecutor {
-  #send; #connected;
+  #send; #connected; #configured;
   /** @type {Map<number, Pending>} */ #pending = new Map();
   #nextId = 1;
 
   /**
    * @param {{ send(msg: object): void }} conn
-   * @param {{ connected?: boolean }} [opts]
+   * @param {{ connected?: boolean, configured?: boolean }} [opts]
+   *   `configured: false` is the bridge before its `configured` ack (protocol
+   *   3): the body has not been told what it owns, so an op would be a command
+   *   to a bridge that is not ready. A v2 body is configured from the start.
    */
   constructor(conn, opts = {}) {
     this.#send = (/** @type {object} */ msg) => conn.send(msg);
     this.#connected = opts.connected ?? true;
+    this.#configured = opts.configured ?? true;
   }
 
   get connected() { return this.#connected; }
+
+  /** Whether the body has said `configured {ok:true}`. */
+  get configured() { return this.#configured; }
+
+  set configured(value) { this.#configured = value; }
 
   /** A body that is gone answers nothing: settle the waiters now, not at their timeout. */
   set connected(value) {
@@ -97,6 +106,10 @@ export class IoExecutor {
    * @returns {Promise<unknown>}
    */
   io(op) {
+    // The gate is before the wire, not after it: a command to a bridge that has
+    // not configured is a command nobody can carry out, and the turn's trace
+    // says exactly that one sentence.
+    if (!this.#configured) return Promise.reject(new Error('bridge is not configured'));
     if (!this.#connected) return Promise.reject(new Error('disconnected'));
     const id = this.#allocateId();
     if (id === null) return Promise.reject(new Error('busy'));

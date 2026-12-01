@@ -10,8 +10,9 @@
  * 2 since 2026-10-17: a body no longer says what it has (caps) or reports its
  * motors — how a character moves is its config's to say (body motion spec §4).
  * 3 since 2026-11-22: a body may answer one bounded IO op at a time (`cmd` /
- * `result`, body plugins design §6). A brain accepts 2 as well, for the
- * built-in bodies that predate the bridge; only a plugin body needs 3.
+ * `result`, body plugins design §6), and is told what it owns first
+ * (`configure` / `configured`). A brain accepts 2 as well, for the built-in
+ * bodies that predate the bridge; only a plugin body needs 3.
  */
 export const PROTOCOL = 3;
 
@@ -69,12 +70,26 @@ const FROM_BODY = {
   // The answer to one `cmd`, matched by its id. `ok: false` carries a phrase the
   // brain traces; `value` is the read's raw number (body plugins design §6).
   result: (m) => typeof m.id === 'number' && typeof m.ok === 'boolean',
+  // The bridge's answer to `configure`. Only `ok: true` makes it ready; a
+  // refusal carries the phrase the brain logs (body plugins design §6).
+  configured: (m) => typeof m.ok === 'boolean'
+    && (m.error === undefined || typeof m.error === 'string'),
 };
 
 /** @type {Record<string, (m: any) => boolean>} */
 const FROM_BRAIN = {
   welcome: () => true,
   reject: (m) => typeof m.reason === 'string',
+  // What the bridge is expected to own, before any op: the abilities, the
+  // channels and the resources, as the resolved body declared them. Every entry
+  // is bounded and flat — a microcontroller has to be able to walk it without
+  // allocating (body plugins design §6).
+  configure: (m) => Array.isArray(m.capabilities)
+    && m.capabilities.every((/** @type {unknown} */ c) => typeof c === 'string')
+    && Array.isArray(m.channels)
+    && m.channels.every((/** @type {unknown} */ c) => typeof c === 'string')
+    && Array.isArray(m.resources)
+    && m.resources.every((/** @type {unknown} */ r) => typeof r === 'object' && r !== null && !Array.isArray(r)),
   move: (m) => DRIVES.includes(m.drive) && STEERS.includes(m.steer)
     && Number.isInteger(m.ms) && m.ms >= 1 && m.ms <= MAX_MOVE_MS,
   stop: () => true,

@@ -10,6 +10,7 @@ import { reflexReady } from '../core/config.js';
 import { defaultReply, resolveBody } from '../core/bodies.js';
 import { verbsOf } from '../core/actions.js';
 import { frameSizes } from '../core/screens.js';
+import { PROTOCOL } from '../core/protocol.js';
 import { createCaptionRenderer } from './screen/caption.js';
 import { createCaptionLayer } from './screen/caption-layer.js';
 import { OpenAiCompatLlm } from '../core/providers/llm-openai-compat.js';
@@ -179,14 +180,27 @@ export function startRobot(conn, deps) {
   session.attach(brain);
 
   conn.onAudio((bytes) => pipeline.feed(bytes));
+  /** The body's answer to `configure`: only its yes makes the bridge usable. */
+  const onConfigured = (/** @type {any} */ msg) => {
+    if (msg.ok) { executor.configured = true; return; }
+    // One refusal, no retry: the body said why it cannot take the ops, and
+    // asking again in the same connection would only repeat the answer.
+    log(`configure refused: ${msg.error ?? 'no reason given'}`);
+  };
   // A result answers a `cmd` this robot sent, so it goes to the IO carrier
   // first and stops there: it is not a trigger, and nothing else may take it
   // for one. A shake is the wand, and only a body that draws answers it —
   // drawCard refuses while busy.
   conn.onMessage((msg) => {
     if (msg.type === 'result') { executor.onResult(msg); return; }
+    if (msg.type === 'configured') { onConfigured(msg); return; }
     if (msg.type === 'shake') robot.drawCard();
   });
+
+  // A protocol-3 body is told what it owns before the first order its bridge
+  // would carry out. The robot does not wait for the ack: until it arrives a
+  // command is refused, and the turn's trace says the bridge is not configured.
+  if (conn.protocol === PROTOCOL) conn.send(configureOf(body));
 
   // Session only reports changes, and SLEEPING is where it starts.
   conn.send({ type: 'state', state: session.state });
@@ -259,8 +273,30 @@ function makeExecutor(body, conn, log, animators) {
   // a verb, so they get a carrier of their own — and only when there is
   // something to carry: a body whose command table is empty is never asked for
   // an op, and building the carrier would only be a promise nobody awaits.
-  const io = body.commands?.length ? new IoExecutor(conn) : null;
+  // A bridge body hears `configure` first and gates its ops on the answer; a
+  // v2 body has no `configure` to answer and is ready as it always was.
+  const io = body.commands?.length
+    ? new IoExecutor(conn, { configured: conn.protocol !== PROTOCOL })
+    : null;
   return new CompositeExecutor(motors, screen, io);
+}
+
+/**
+ * The `configure` a protocol-3 body is sent: what the resolved body declared,
+ * minus the two fields only the brain reads — `driver` names a decoder here,
+ * `part` is the simulator's wiring. Flat arrays of strings and flat resources,
+ * so the bridge can walk them without allocating.
+ * @param {import('../core/bodies.js').Body} body
+ */
+function configureOf(body) {
+  return {
+    type: 'configure',
+    capabilities: [...body.capabilities],
+    channels: [...body.channels],
+    resources: (body.resources ?? []).map(
+      ({ driver: _driver, part: _part, ...rest }) => rest,
+    ),
+  };
 }
 
 /**
@@ -320,6 +356,15 @@ class CompositeExecutor {
   }
 
   get generation() { return this.#motors.generation; }
+
+  /**
+   * The bridge's readiness is the IO carrier's: a body with no commands has
+   * nothing to configure, and a protocol-3 body's ack flips this from the
+   * robot (`.configured = true`).
+   */
+  get configured() { return this.#io?.configured ?? true; }
+
+  set configured(value) { if (this.#io) this.#io.configured = value; }
 
   /** @param {MotionStep[]} steps */
   move(steps) { return this.#motors.move(steps); }

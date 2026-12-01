@@ -18,11 +18,14 @@ const FRAME = RATE / 10;
 
 /**
  * @param {string} url
- * @param {{ token: string, watchdogMs?: number,
+ * @param {{ token: string, watchdogMs?: number, protocol?: number,
  *           onMessage?: (msg: any) => void }} opts
  */
 export async function connectFakeBody(url, opts) {
   const watchdogMs = opts.watchdogMs ?? WATCHDOG_MS;
+  // 2 by default: the built-in bodies predate the bridge and need no
+  // `configure`. A bridge body asks for 3 and is answered like the firmware.
+  const protocol = opts.protocol ?? 2;
   const ws = new WebSocket(url);
   /** @type {any[]} */ const messages = [];
   let audioBytes = 0;
@@ -51,6 +54,10 @@ export async function connectFakeBody(url, opts) {
     if (!answered) { answered = true; onFirst(msg); return; }
     if (!msg) return;
     if (msg.type === 'ping') { ws.send(encode({ type: 'pong' })); return; }
+    // The bridge's first answer: it owns what `configure` names, so it says so
+    // before it takes a `cmd`. A v2 body is never sent one and ignores it if a
+    // brain tries (the version is the whole reason the message exists).
+    if (msg.type === 'configure' && protocol >= 3) ws.send(encode({ type: 'configured', ok: true }));
     if (msg.type === 'move') motion = { drive: msg.drive, steer: msg.steer, until: Date.now() + msg.ms };
     if (msg.type === 'stop') motion = null;
     messages.push(msg);
@@ -58,9 +65,10 @@ export async function connectFakeBody(url, opts) {
   });
 
   await new Promise((resolve, reject) => { ws.once('open', resolve); ws.once('error', reject); });
-  // It speaks 2: it has no `cmd` bridge, so a plugin character must refuse it
-  // at hello instead of waiting on every IO op until it times out.
-  ws.send(encode({ type: 'hello', protocol: 2, token: opts.token }));
+  // It answers `configure`, not `cmd`: ask for 3 only when the test is about
+  // the bridge handshake. Otherwise a plugin character must be refused at hello
+  // instead of waiting on every IO op until it times out.
+  ws.send(encode({ type: 'hello', protocol, token: opts.token }));
 
   const reply = await first;
   if (!reply || reply.type !== 'welcome') {
