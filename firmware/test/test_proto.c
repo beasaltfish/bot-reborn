@@ -10,6 +10,7 @@ static const char *type_name(msg_type_t t) {
     case MSG_HUSH: return "hush";       case MSG_STATE: return "state";
     case MSG_PING: return "ping";       case MSG_PONG: return "pong";
     case MSG_CMD: return "cmd";
+    case MSG_CONFIGURE: return "configure";
     default: return "null";
   }
 }
@@ -133,7 +134,7 @@ static void textasm_drops_an_overlong_frame(void) {
   CHECK_EQ_STR(t.buf, "{\"type\":\"stop\"}");
 }
 
-/* The bridge's one IO op: a pin number, a level and its safe (core/protocol.js). */
+/* The bridge's pin ops: a pin number, a level and its safe (core/protocol.js). */
 static void reads_a_cmd(void) {
   const char *write = "{\"type\":\"cmd\",\"id\":7,\"op\":\"pin.write\",\"args\":{\"pin\":5,\"level\":1},\"safe\":0,\"timeoutMs\":500}";
   brain_msg_t m = proto_parse(write, strlen(write));
@@ -143,23 +144,101 @@ static void reads_a_cmd(void) {
   CHECK(m.cmd_write);
   CHECK_EQ_INT(m.cmd_level, 1);
   CHECK_EQ_INT(m.cmd_safe, 0);
+  CHECK_EQ_STR(m.cmd_op, "pin.write");
+  CHECK_EQ_STR(m.raw, "{\"pin\":5,\"level\":1}");
 
   const char *read = "{\"type\":\"cmd\",\"id\":8,\"op\":\"pin.read\",\"args\":{\"pin\":4}}";
   brain_msg_t r = proto_parse(read, strlen(read));
   CHECK_EQ_INT(r.type, MSG_CMD);
   CHECK(!r.cmd_write);
   CHECK_EQ_INT(r.cmd_pin, 4);
+  CHECK_EQ_STR(r.cmd_op, "pin.read");
+  CHECK_EQ_STR(r.raw, "{\"pin\":4}");
 
   const char *bad[] = {
     "{\"type\":\"cmd\",\"id\":0,\"op\":\"pin.read\",\"args\":{\"pin\":4}}",
-    "{\"type\":\"cmd\",\"id\":7,\"op\":\"pin.read\",\"args\":{\"pin\":49}}",
-    "{\"type\":\"cmd\",\"id\":7,\"op\":\"pin.write\",\"args\":{\"pin\":5,\"level\":2},\"safe\":0}",
-    "{\"type\":\"cmd\",\"id\":7,\"op\":\"pin.write\",\"args\":{\"pin\":5,\"level\":1},\"safe\":2}",
-    "{\"type\":\"cmd\",\"id\":7,\"op\":\"pwm\",\"args\":{\"pin\":5}}",
+    "{\"type\":\"cmd\",\"id\":256,\"op\":\"pin.read\",\"args\":{\"pin\":4}}",
+    "{\"type\":\"cmd\",\"id\":7,\"op\":\"pin.read\"}",
+    "{\"type\":\"cmd\",\"id\":7,\"op\":\"pin.read\",\"args\":[4]}",
+    "{\"type\":\"cmd\",\"id\":7,\"op\":\"pin.read\",\"args\":null}",
+    "{\"type\":\"cmd\",\"id\":7,\"args\":{\"pin\":4}}",
   };
   for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
     CHECK_EQ_INT(proto_parse(bad[i], strlen(bad[i])).type, MSG_NONE);
   }
+}
+
+/* Every bridge op keeps its name and its args as JSON; the bridge app decides
+   what the args mean (body plugins design §6). */
+static void reads_each_bridge_op(void) {
+  struct { int id; const char *text; const char *op; const char *raw; } cases[] = {
+    { 1, "{\"type\":\"cmd\",\"id\":1,\"op\":\"pin.write\",\"args\":{\"pin\":5,\"level\":1},\"safe\":0,\"timeoutMs\":200}",
+      "pin.write", "{\"pin\":5,\"level\":1}" },
+    { 2, "{\"type\":\"cmd\",\"id\":2,\"op\":\"pin.read\",\"args\":{\"pin\":4},\"timeoutMs\":200}",
+      "pin.read", "{\"pin\":4}" },
+    { 3, "{\"type\":\"cmd\",\"id\":3,\"op\":\"pwm\",\"args\":{\"pin\":5,\"us\":1450},\"safe\":1,\"timeoutMs\":200}",
+      "pwm", "{\"pin\":5,\"us\":1450}" },
+    { 4, "{\"type\":\"cmd\",\"id\":4,\"op\":\"i2c.read\",\"args\":{\"target\":\"env\",\"read\":8},\"timeoutMs\":400}",
+      "i2c.read", "{\"target\":\"env\",\"read\":8}" },
+    { 5, "{\"type\":\"cmd\",\"id\":5,\"op\":\"i2c.write\",\"args\":{\"target\":\"env\",\"write\":[247,1,2]},\"timeoutMs\":400}",
+      "i2c.write", "{\"target\":\"env\",\"write\":[247,1,2]}" },
+    { 6, "{\"type\":\"cmd\",\"id\":6,\"op\":\"adc.read\",\"args\":{\"target\":\"light\"},\"timeoutMs\":100}",
+      "adc.read", "{\"target\":\"light\"}" },
+    /* The wire's vocabulary is closed, but the parser only carries the name:
+       the bridge refuses what it does not know, by that name. */
+    { 9, "{\"type\":\"cmd\",\"id\":9,\"op\":\"device.sample\",\"args\":{\"device\":\"env\"}}",
+      "device.sample", "{\"device\":\"env\"}" },
+  };
+  for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+    brain_msg_t m = proto_parse(cases[i].text, strlen(cases[i].text));
+    if (m.type != MSG_CMD) {
+      fprintf(stderr, "cmd case %zu: got %s\n", i, type_name(m.type));
+      check_failures++;
+      continue;
+    }
+    CHECK_EQ_INT(m.cmd_id, cases[i].id);
+    CHECK_EQ_STR(m.cmd_op, cases[i].op);
+    CHECK_EQ_STR(m.raw, cases[i].raw);
+  }
+}
+
+/* `configure` is kept whole: the bridge app's resource table parses the JSON
+   (bridge_config), not this message table. */
+static void keeps_a_configure_whole(void) {
+  const char *s = "{ \"type\": \"configure\", \"capabilities\": [\"hear\", \"speak\"], "
+                  "\"channels\": [\"audio-in\"], \"resources\": [{\"kind\": \"gpio\", \"name\": \"led\", "
+                  "\"gpio\": 5, \"direction\": \"output\", \"safe\": 0}] }";
+  brain_msg_t m = proto_parse(s, strlen(s));
+  CHECK_EQ_INT(m.type, MSG_CONFIGURE);
+  CHECK_EQ_STR(m.raw, s);
+  CHECK_EQ_INT(strlen(m.raw), strlen(s));
+}
+
+/* A configure of exactly `total` bytes: a long capability pads the JSON. */
+static size_t build_configure(char *s, size_t total) {
+  const char *prefix = "{\"type\":\"configure\",\"capabilities\":[\"";
+  const char *suffix = "\"],\"channels\":[],\"resources\":[]}";
+  size_t head = strlen(prefix), tail = strlen(suffix);
+  size_t pad = total - head - tail;
+  memcpy(s, prefix, head);
+  memset(s + head, 'a', pad);
+  memcpy(s + head + pad, suffix, tail + 1);
+  return total;
+}
+
+/* raw[512] holds 511 bytes and the NUL. textasm already drops a longer frame;
+   proto_parse refuses it even when called directly. */
+static void refuses_a_configure_over_511_bytes(void) {
+  static char s[600];
+
+  size_t n = build_configure(s, 511);
+  brain_msg_t m = proto_parse(s, n);
+  CHECK_EQ_INT(m.type, MSG_CONFIGURE);
+  CHECK_EQ_INT(strlen(m.raw), 511);
+  CHECK_EQ_STR(m.raw, s);
+
+  n = build_configure(s, 512);
+  CHECK_EQ_INT(proto_parse(s, n).type, MSG_NONE);
 }
 
 static void writes_a_result(void) {
@@ -170,6 +249,35 @@ static void writes_a_result(void) {
                (int)strlen("{\"type\":\"result\",\"id\":8,\"ok\":false,\"error\":\"pin is not an output\"}"));
   CHECK_EQ_STR(buf, "{\"type\":\"result\",\"id\":8,\"ok\":false,\"error\":\"pin is not an output\"}");
   CHECK_EQ_INT(proto_result_value(buf, 10, 7, 1), -1);
+}
+
+/* The bridge's answer to `configure`: only ok:true opens the gate (body plugins
+   design §6). The refused phrase is quoted as is, like result's. */
+static void writes_a_configured(void) {
+  char buf[128];
+  CHECK_EQ_INT(proto_configured(buf, sizeof buf, true, NULL),
+               (int)strlen("{\"type\":\"configured\",\"ok\":true}"));
+  CHECK_EQ_STR(buf, "{\"type\":\"configured\",\"ok\":true}");
+  CHECK_EQ_INT(proto_configured(buf, sizeof buf, false, "i2c sda is reserved"),
+               (int)strlen("{\"type\":\"configured\",\"ok\":false,\"error\":\"i2c sda is reserved\"}"));
+  CHECK_EQ_STR(buf, "{\"type\":\"configured\",\"ok\":false,\"error\":\"i2c sda is reserved\"}");
+  CHECK_EQ_INT(proto_configured(buf, 10, true, NULL), -1);
+}
+
+/* i2c.read and adc.read answer with numbers; an i2c.read of many bytes answers
+   with an array, which is still `value` (core/protocol.js: result). */
+static void writes_a_byte_result(void) {
+  char buf[128];
+  const int bytes[] = { 0, 127, 255 };
+  const char *got = "{\"type\":\"result\",\"id\":9,\"ok\":true,\"value\":[0,127,255]}";
+  CHECK_EQ_INT(proto_result_bytes(buf, sizeof buf, 9, bytes, 3), (int)strlen(got));
+  CHECK_EQ_STR(buf, got);
+
+  const char *empty = "{\"type\":\"result\",\"id\":2,\"ok\":true,\"value\":[]}";
+  CHECK_EQ_INT(proto_result_bytes(buf, sizeof buf, 2, NULL, 0), (int)strlen(empty));
+  CHECK_EQ_STR(buf, empty);
+
+  CHECK_EQ_INT(proto_result_bytes(buf, 20, 9, bytes, 3), -1);
 }
 
 static void the_bridge_hello_is_protocol_three(void) {
@@ -191,7 +299,12 @@ static void the_screen_hello_carries_the_panel_size(void) {
 
 int main(void) {
   reads_a_cmd();
+  reads_each_bridge_op();
+  keeps_a_configure_whole();
+  refuses_a_configure_over_511_bytes();
   writes_a_result();
+  writes_a_configured();
+  writes_a_byte_result();
   the_bridge_hello_is_protocol_three();
   the_screen_hello_carries_the_panel_size();
   agrees_with_the_shared_vectors();

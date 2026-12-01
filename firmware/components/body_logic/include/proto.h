@@ -15,7 +15,8 @@
 typedef enum { DRIVE_STOP, DRIVE_FORWARD, DRIVE_BACKWARD } drive_t;
 typedef enum { STEER_STRAIGHT, STEER_LEFT, STEER_RIGHT } steer_t;
 typedef enum { MSG_NONE, MSG_WELCOME, MSG_REJECT, MSG_MOVE, MSG_STOP,
-               MSG_HUSH, MSG_STATE, MSG_PING, MSG_PONG, MSG_CMD } msg_type_t;
+               MSG_HUSH, MSG_STATE, MSG_PING, MSG_PONG, MSG_CMD,
+               MSG_CONFIGURE } msg_type_t;
 
 typedef struct {
   msg_type_t type;
@@ -25,7 +26,11 @@ typedef struct {
   int cmd_level;                          /* MSG_CMD pin.write: 0 or 1 */
   int cmd_safe;                           /* MSG_CMD pin.write: the output's safe */
   bool cmd_write;                         /* MSG_CMD: pin.write vs pin.read */
+  char cmd_op[24];                        /* MSG_CMD: the op name, cut short */
   char text[24];                          /* welcome's name, reject's reason, state's state; cut short */
+  /* A configure whole, or a cmd's args object as JSON: the bridge app parses
+     them with cJSON (bridge_config, bridge_io). Empty for other messages. */
+  char raw[512];
 } brain_msg_t;
 
 /* MSG_NONE for anything that is not a well-formed message from the brain. */
@@ -40,6 +45,14 @@ int proto_hello_version(char *buf, size_t cap, const char *token, int version);
 /* The answer to one `cmd`: {"type":"result","id":n,"ok":true,"value":v}.
    A write answers with its level, a read with the sampled bit. Length, or -1. */
 int proto_result_value(char *buf, size_t cap, int id, int value);
+
+/* The same answer for a read of several bytes: value is a JSON array
+   ({"type":"result","id":n,"ok":true,"value":[b0,…]}). Length, or -1. */
+int proto_result_bytes(char *buf, size_t cap, int id, const int *bytes, size_t n);
+
+/* {"type":"configured","ok":true}, or ok:false with the phrase the brain logs
+   once. Only ok:true opens the gate. Length, or -1. */
+int proto_configured(char *buf, size_t cap, bool ok, const char *error);
 
 /* {"type":"result","id":n,"ok":false,"error":"…"}. The phrase is fixed by the
    firmware, so it is copied as is; callers pass no quotes or backslashes. */
