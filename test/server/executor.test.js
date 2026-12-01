@@ -103,9 +103,61 @@ test('io sends one cmd and resolves with the body result', async () => {
 
 test('io rejects when the body says no', async () => {
   const { ex } = ioRig();
-  const p = ex.io({ op: 'i2c.read', args: {}, timeoutMs: 50 });
+  const p = ex.io({ op: 'pin.read', args: { pin: 5 }, timeoutMs: 50 });
   ex.onResult({ id: 1, ok: false, error: 'unavailable' });
   await assert.rejects(p, /unavailable/);
+});
+
+test('a malformed successful result is an immediate error, not a timeout', async () => {
+  const { sent, ex } = ioRig();
+  const read = ex.io({ op: 'i2c.read', args: { target: 'env', read: 3 }, timeoutMs: 5000 });
+  ex.onResult({ id: sent.at(-1).id, ok: true, value: [1, 2] });
+  await assert.rejects(read, /i2c\.read returned 2 bytes, expected 3 bytes/);
+
+  const bytes = ex.io({ op: 'i2c.read', args: { target: 'env', read: 2 }, timeoutMs: 5000 });
+  ex.onResult({ id: sent.at(-1).id, ok: true, value: [1, 256] });
+  await assert.rejects(bytes, /i2c\.read returned a byte that is not a whole number/);
+
+  const adc = ex.io({ op: 'adc.read', args: { target: 'light' }, timeoutMs: 5000 });
+  ex.onResult({ id: sent.at(-1).id, ok: true, value: 12.5 });
+  await assert.rejects(adc, /adc\.read returned no millivolt integer/);
+
+  const level = ex.io({ op: 'pin.read', args: { pin: 5 }, timeoutMs: 5000 });
+  ex.onResult({ id: sent.at(-1).id, ok: true, value: 2 });
+  await assert.rejects(level, /pin\.read returned a level that is not 0 or 1/);
+
+  // A write may answer with nothing: that is not a malformed read.
+  const write = ex.io({ op: 'pin.write', args: { pin: 5, level: 1 }, safe: 0, timeoutMs: 5000 });
+  ex.onResult({ id: sent.at(-1).id, ok: true, value: null });
+  assert.equal(await write, null);
+});
+
+test('the sender refuses a frame the bridge cannot parse, before it is sent', async () => {
+  const { sent, ex } = ioRig();
+  await assert.rejects(ex.io({ op: 'device.sample', args: { device: 'env' }, timeoutMs: 50 }),
+    /not on the bridge wire/);
+  await assert.rejects(ex.io({ op: 'pwm', args: { pin: 5, us: 20001 }, safe: 0, timeoutMs: 50 }),
+    /pwm us must be 0\.\.20000/);
+  await assert.rejects(ex.io({ op: 'i2c.read', args: { target: 'env', read: 0 }, timeoutMs: 50 }),
+    /read of 1\.\.64/);
+  assert.deepEqual(sent, [], 'a refused op must not touch the wire');
+});
+
+test('a configure answer is terminal: a later yes cannot reopen a refusal', async () => {
+  const { ex } = ioRig();
+  // ioRig is configured from the start; make a pending one for this test.
+  const pending = new IoExecutor({ send() {} }, { configured: false });
+  assert.equal(pending.configureState, 'pending');
+  assert.equal(pending.answerConfigured(false), true);
+  assert.equal(pending.configureState, 'refused');
+  assert.equal(pending.answerConfigured(true), false);
+  assert.equal(pending.configureState, 'refused');
+  assert.equal(pending.configured, false);
+  await assert.rejects(pending.io({ op: 'pin.read', args: { pin: 5 }, timeoutMs: 50 }),
+    /bridge is not configured/);
+  // The already-ready carrier ignores a late answer too.
+  assert.equal(ex.answerConfigured(false), false);
+  assert.equal(ex.configured, true);
 });
 
 test('io gives up after the op’s own timeout plus slack, and a late answer is ignored', async () => {
@@ -140,8 +192,9 @@ test('an id nobody is waiting for settles nothing', async () => {
 
 test('cmd ids wrap at 255, skipping one still in flight, so a late answer cannot land on the wrong call', async () => {
   const { sent, ex } = ioRig();
-  /** @param {number} pin */
-  const op = (pin) => ({ op: 'pin.read', args: { pin } });
+  // The id is the carrier's, not the pin: every op here targets the same pin
+  // so the wrap test exercises the allocator, not the wire bound.
+  const op = (/** @type {number} */ _pin) => ({ op: 'pin.write', args: { pin: 5, level: 1 }, safe: 0 });
 
   // id 1 is left waiting; every id up to 254 is answered at once.
   const first = ex.io(op(0));
@@ -184,6 +237,11 @@ test('with every one of the 255 ids in flight, the next op is refused rather tha
   await assert.rejects(ex.io({ op: 'pin.read', args: { pin: 5 } }), /busy/);
   ex.connected = false;
   await Promise.allSettled(pending);
+});
+
+test('a lost link is reported before an unconfigured bridge', async () => {
+  const ex = new IoExecutor({ send() {} }, { connected: false, configured: false });
+  await assert.rejects(ex.io({ op: 'pin.read', args: { pin: 5 }, timeoutMs: 50 }), /disconnected/);
 });
 
 test('losing the link rejects every pending io at once, not at its timeout', async () => {

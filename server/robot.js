@@ -106,7 +106,18 @@ export function startRobot(conn, deps) {
       frames: deps.tarotFrames, show: showFrame, log, lang: () => tarotLang(config),
     })
     : null;
-  const executor = makeExecutor(body, conn, log, { pet: animator, tarot: tarotAnimator });
+  // What this connection was configured with. The brain resolves a body on
+  // every turn, so an install that re-registers plugins can hand a command to
+  // resources the bridge never saw. Comparing the table here refuses that op
+  // with the reinstall rule the docs already teach: a changed body needs a
+  // re-pair.
+  const configuredResources = configureOf(body).resources;
+  const resourcesChanged = () => {
+    const current = resolveBody(body.id ?? 'toy', config.body);
+    return JSON.stringify(configureOf(current).resources) === JSON.stringify(configuredResources)
+      ? null : 'body changed; re-pair';
+  };
+  const executor = makeExecutor(body, conn, log, { pet: animator, tarot: tarotAnimator }, resourcesChanged);
   animator?.start();
   tarotAnimator?.start();
   let announcedReply = false;
@@ -180,12 +191,19 @@ export function startRobot(conn, deps) {
   session.attach(brain);
 
   conn.onAudio((bytes) => pipeline.feed(bytes));
-  /** The body's answer to `configure`: only its yes makes the bridge usable. */
+  /** The body's answer to `configure`: only the first one counts. */
   const onConfigured = (/** @type {any} */ msg) => {
-    if (msg.ok) { executor.configured = true; return; }
-    // One refusal, no retry: the body said why it cannot take the ops, and
-    // asking again in the same connection would only repeat the answer.
-    log(`configure refused: ${msg.error ?? 'no reason given'}`);
+    if (executor.answerConfigured(msg.ok)) {
+      if (!msg.ok) {
+        // One refusal, no retry: the body said why it cannot take the ops, and
+        // asking again in the same connection would only repeat the answer.
+        log(`configure refused: ${msg.error ?? 'no reason given'}`);
+      }
+      return;
+    }
+    // A second answer is ignored, whether it agrees or not: the connection is
+    // already ready or already refused, and re-opening the gate on a later yes
+    // would be the handshake the refusal just ended.
   };
   // A result answers a `cmd` this robot sent, so it goes to the IO carrier
   // first and stops there: it is not a trigger, and nothing else may take it
@@ -249,9 +267,11 @@ export function startRobot(conn, deps) {
  * @param {(line: string) => void} log
  * @param {{ pet: import('./pet/animator.js').Animator | null,
  *           tarot: import('./tarot/animator.js').TarotAnimator | null }} animators
+ * @param {(() => string | null) | null} [resourcesGuard] refuses an op whose
+ *   body no longer matches the resources this connection was configured with
  * @returns {CompositeExecutor}
  */
-function makeExecutor(body, conn, log, animators) {
+function makeExecutor(body, conn, log, animators, resourcesGuard = null) {
   const verbs = new Set(verbsOf(body.actions));
   if (!connected(body)) {
     // Nothing is listening, so nothing is drawn either: every verb — the
@@ -276,7 +296,10 @@ function makeExecutor(body, conn, log, animators) {
   // A bridge body hears `configure` first and gates its ops on the answer; a
   // v2 body has no `configure` to answer and is ready as it always was.
   const io = body.commands?.length
-    ? new IoExecutor(conn, { configured: conn.protocol !== PROTOCOL })
+    ? new IoExecutor(conn, {
+      configured: conn.protocol !== PROTOCOL,
+      bodyGuard: resourcesGuard ?? undefined,
+    })
     : null;
   return new CompositeExecutor(motors, screen, io);
 }
@@ -363,6 +386,10 @@ class CompositeExecutor {
    * robot (`.configured = true`).
    */
   get configured() { return this.#io?.configured ?? true; }
+
+  /** The first `configured` answer is the only one this connection accepts.
+   * @param {boolean} ok @returns {boolean} */
+  answerConfigured(ok) { return this.#io?.answerConfigured(ok) ?? false; }
 
   set configured(value) { if (this.#io) this.#io.configured = value; }
 

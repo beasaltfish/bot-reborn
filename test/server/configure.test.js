@@ -205,6 +205,43 @@ test('a refused configure is logged, and ops stay refused', async (t) => {
   }
 });
 
+test('a refusal is terminal: a later ok:true on the same connection does not open the gate', async (t) => {
+  registerPlugins({ 'my-servo': pluginBody({ id: 'my-servo', commands: [isPressedCommand], resources: readResources }) });
+  t.after(() => registerPlugins({}));
+  const r = rig();
+  try {
+    r.message({ type: 'configured', ok: false, error: 'no driver for env' });
+    r.message({ type: 'configured', ok: true });
+    await r.speak();
+    await until(() => r.logged.some((l) => l.includes('bridge is not configured')), 3000);
+    assert.deepEqual(cmds(r.sent), [], 'the refused connection must stay refused');
+  } finally {
+    r.robot.stop();
+  }
+});
+
+test('a body whose resources changed after configure refuses the op', async (t) => {
+  registerPlugins({ 'my-servo': pluginBody({ id: 'my-servo', commands: [{ ...isPressedCommand, timeoutMs: 1000 }], resources: readResources }) });
+  t.after(() => registerPlugins({}));
+  const r = rig({ action: PRESSED_ACTION, fetchOpts: { tool: { name: 'pressed', args: {} }, once: true, reply: 'It changed.' } });
+  try {
+    r.message({ type: 'configured', ok: true });
+    // An install re-registers the same body with a different pin table, while
+    // the bridge still holds what configure sent.
+    registerPlugins({ 'my-servo': pluginBody({
+      id: 'my-servo',
+      commands: [{ ...isPressedCommand, timeoutMs: 1000 }],
+      resources: readResources.map((resource) => resource.name === 'button' ? { ...resource, gpio: 6 } : resource),
+    }) });
+    await r.speak();
+    await until(() => r.logged.some((l) => l.includes('body changed; re-pair')), 3000,
+      () => `no guard line in ${JSON.stringify(r.logged)}`);
+    assert.deepEqual(cmds(r.sent), [], 'the changed body must not reach the wire');
+  } finally {
+    r.robot.stop();
+  }
+});
+
 test('the ack makes an op proceed, and the body’s result reaches the model', async (t) => {
   registerPlugins({ 'my-servo': pluginBody({ id: 'my-servo', commands: [{ ...isPressedCommand, timeoutMs: 1000 }], resources: readResources }) });
   t.after(() => registerPlugins({}));
