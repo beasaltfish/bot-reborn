@@ -831,13 +831,16 @@ test('a returning read with three blocks gives the driver every read value in or
 });
 
 test('a driver that refuses the bytes is the tool result, not a dead turn', async (t) => {
-  // A single read is not a BME280 sample. The driver's sentence becomes the
-  // result the model reads, exactly like a handler that throws.
+  // The program has the right static shape, but the body answers with bytes
+  // that are not a sample. The driver's sentence becomes the result the model
+  // reads, exactly like a handler that throws.
   const env = { kind: 'i2c', name: 'env', sda: 8, scl: 9, address: 118, driver: 'bme280' };
   /** @type {import('../core/io-program.js').Command} */
   const readOne = {
     name: 'read_one', timeoutMs: 300, returns: true,
     run: [
+      { op: 'i2c.write', args: { target: 'env', write: [0x88] } },
+      { op: 'i2c.read', args: { target: 'env', read: 26 } },
       { op: 'i2c.write', args: { target: 'env', write: [0xf7] } },
       { op: 'i2c.read', args: { target: 'env', read: 8 } },
     ],
@@ -866,7 +869,7 @@ test('a driver that refuses the bytes is the tool result, not a dead turn', asyn
   await flushMicrotasks();
 
   const tool = h.llm.calls[1].messages.find((/** @type {any} */ m) => m.role === 'tool');
-  assert.match(tool.content, /^error: bme280 needs calibration, an optional humidity calibration, and data$/);
+  assert.match(tool.content, /^error: bme280 needs a 26-byte calibration, an optional 7-byte humidity calibration, and 8 data bytes$/);
   assert.deepEqual(h.events.filter((e) => e.op === 'speak'), [{ op: 'speak', text: '读不了。' }]);
 });
 

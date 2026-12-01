@@ -24,6 +24,17 @@ export function driverNames() {
 }
 
 /**
+ * The read-block lengths a driver can decode, as sequences. A program whose
+ * reads are not one of these can never decode, so the loader refuses it before
+ * the body is asked. `null` means this driver declares no contract yet.
+ * @param {string} driver
+ * @returns {readonly (readonly number[])[] | null}
+ */
+export function driverInputs(driver) {
+  return Object.hasOwn(DRIVERS, driver) && driver === 'bme280' ? bme280.INPUT_READS : null;
+}
+
+/**
  * Decode one program's read values with the named driver.
  * @param {string} driver
  * @param {unknown[]} values

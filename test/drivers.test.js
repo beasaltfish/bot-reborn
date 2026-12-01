@@ -109,6 +109,21 @@ test('a separate humidity calibration block decodes a percentage', () => {
   assert.notEqual(reading.humidityPct, 100, 'H2 is little-endian');
 });
 
+test('a reset or unmeasured sample is refused, not decoded as weather', () => {
+  // 0x80000 is what the raw fields read after reset or when no measurement has
+  // been enabled; it is not −40 °C and 300 hPa.
+  assert.throws(
+    () => decodeBme280([calibration(), data({ pressure: 0x80000, temperature: 0x80000 })]),
+    /no measurement; enable measurement/,
+  );
+});
+
+test('an unusable pressure calibration is refused, not clamped to 300 hPa', () => {
+  const broken = calibration();
+  u16le(broken, 6, 0); // dig_P1
+  assert.throws(() => decodeBme280([broken, data()]), /pressure calibration is unusable/);
+});
+
 test('a calibration, humidity or data block of the wrong length is refused', () => {
   const wrongLength = /bme280 needs a 26-byte calibration, an optional 7-byte humidity calibration, and 8 data bytes/;
   assert.throws(() => decodeBme280([calibration().slice(1), data()]), wrongLength);

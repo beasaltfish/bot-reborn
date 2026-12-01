@@ -122,45 +122,60 @@ function isByteList(value) {
 }
 
 /**
- * The level a write returns to on disconnect. A write without one cannot be
- * revoked, and `2` is not a level; both are refused, as on the bench.
- * @param {any} m
- */
-function hasSafe(m) {
-  return m.safe === 0 || m.safe === 1;
-}
-
-/**
- * One `cmd`'s arguments, judged by the op that names them. Six shapes reach a
+ * Why one IO op cannot go on the bridge wire, or null. Six shapes reach a
  * bridge: `pin.write`/`pin.read`, `pwm` (already mapped to `us` by the brain),
  * and `i2c.read`/`i2c.write`/`adc.read`, which name a resource and carry no
  * address or pin. The `device.*` ops stay simulator-only in stage 3a, so they
  * are not part of this wire yet.
- * @param {any} m
+ *
+ * The parser and the sender share this one check: a body's parser must refuse
+ * the same frame a brain must never send, and a test that only watches the
+ * receiver cannot see a frame the sender should have stopped.
+ * @param {{ op?: unknown, args?: unknown, safe?: unknown }} op
+ * @returns {string | null}
  */
-function cmdArgsOk(m) {
-  const args = m.args;
-  if (typeof args !== 'object' || args === null || Array.isArray(args)) return false;
-  switch (m.op) {
-    case 'pin.write':
-      return wholeBetween(args.pin, 0, 48)
-        && (args.level === 0 || args.level === 1) && hasSafe(m);
-    case 'pin.read':
-      return wholeBetween(args.pin, 0, 48);
-    case 'pwm':
-      return wholeBetween(args.pin, 0, 48)
-        && typeof args.us === 'number' && Number.isFinite(args.us)
-        && args.us >= 0 && args.us <= MAX_PULSE_US
-        && hasSafe(m);
-    case 'i2c.read':
-      return noAddressOrPin(args) && namesResource(args.target) && wholeBetween(args.read, 1, 64);
-    case 'i2c.write':
-      return noAddressOrPin(args) && namesResource(args.target) && isByteList(args.write);
-    case 'adc.read':
-      return noAddressOrPin(args) && namesResource(args.target);
-    default:
-      return false;
+export function wireOpProblem(op) {
+  if (typeof op !== 'object' || op === null || Array.isArray(op)) return 'op must be an object';
+  const args = /** @type {any} */ (op).args;
+  if (typeof args !== 'object' || args === null || Array.isArray(args)) {
+    return `op "${String(op.op)}" args must be an object`;
   }
+  const name = String(op.op);
+  const safe = /** @type {any} */ (op).safe;
+  const safeOk = safe === 0 || safe === 1;
+  switch (op.op) {
+    case 'pin.write':
+      if (!wholeBetween(args.pin, 0, 48)) return 'pin.write needs a pin 0..48';
+      if (args.level !== 0 && args.level !== 1) return 'pin.write needs a level of 0 or 1';
+      return safeOk ? null : 'pin.write needs a safe of 0 or 1';
+    case 'pin.read':
+      return wholeBetween(args.pin, 0, 48) ? null : 'pin.read needs a pin 0..48';
+    case 'pwm':
+      if (!wholeBetween(args.pin, 0, 48)) return 'pwm needs a pin 0..48';
+      if (typeof args.us !== 'number' || !Number.isFinite(args.us)
+        || args.us < 0 || args.us > MAX_PULSE_US) {
+        return `pwm us must be 0..${MAX_PULSE_US}`;
+      }
+      return safeOk ? null : 'pwm needs a safe of 0 or 1';
+    case 'i2c.read':
+      if (!noAddressOrPin(args)) return 'i2c.read takes no address or pin; the resource names it';
+      if (!namesResource(args.target)) return 'i2c.read needs a target name';
+      return wholeBetween(args.read, 1, 64) ? null : 'i2c.read needs a read of 1..64 bytes';
+    case 'i2c.write':
+      if (!noAddressOrPin(args)) return 'i2c.write takes no address or pin; the resource names it';
+      if (!namesResource(args.target)) return 'i2c.write needs a target name';
+      return isByteList(args.write) ? null : 'i2c.write needs a write of 1..64 whole numbers 0..255';
+    case 'adc.read':
+      if (!noAddressOrPin(args)) return 'adc.read takes no address or pin; the resource names it';
+      return namesResource(args.target) ? null : 'adc.read needs a target name';
+    default:
+      return `op "${name}" is not on the bridge wire`;
+  }
+}
+
+/** @param {any} m */
+function cmdArgsOk(m) {
+  return wireOpProblem(m) === null;
 }
 
 /** @type {Record<string, (m: any) => boolean>} */

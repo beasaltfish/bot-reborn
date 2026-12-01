@@ -22,6 +22,7 @@
 // that is the only place a unit is allowed to exist.
 
 import { expectationOf, fitsSchema } from './schema.js';
+import { driverInputs } from './drivers/index.js';
 
 /** @typedef {{ name: string, args?: object, run: OpStep[], returns?: true, timeoutMs: number }} Command */
 /** @typedef {{ op: string, args: Record<string, unknown> }} OpStep */
@@ -335,6 +336,8 @@ export function commandProblem(command, resources) {
   // to say which — so the whole program is refused, not just the read.
   /** @type {Set<string>} */
   const selected = new Set();
+  /** @type {{ step: OpStep, resource: Resource }[]} */
+  const readSteps = [];
   for (const step of command.run) {
     const checked = checkStep(step, resources);
     if ('problem' in checked) return checked.problem;
@@ -342,6 +345,7 @@ export function commandProblem(command, resources) {
     if (step.op === 'i2c.read' && !selected.has(checked.resource.name)) {
       return `i2c.read of "${checked.resource.name}" needs an i2c.write first`;
     }
+    if (READS.has(step.op)) readSteps.push({ step, resource: checked.resource });
   }
 
   // `returns` is a promise about the result: the command ends on a read, and
@@ -349,15 +353,64 @@ export function commandProblem(command, resources) {
   // value; two are a calibration and a measurement, which a driver names and
   // the brain decodes, or (without one) the list the model reads. And the
   // reverse: a read nobody receives is a value silently dropped, so a command
-  // that ends in one must say `returns`.
+  // that reads at all must say `returns` and end on a read. A read before a
+  // later write used to load and then be discarded; it is refused here.
   const last = command.run[command.run.length - 1];
-  const reads = command.run.filter((step) => READS.has(step.op)).length;
-  if (command.returns === true) {
-    if (reads < 1 || !READS.has(last?.op)) {
-      return 'returns needs a read at the end';
+  if (readSteps.length > 0) {
+    if (command.returns !== true) {
+      return last && READS.has(last.op)
+        ? 'a trailing read needs returns'
+        : 'a read is only data for a returning result; add returns and end on a read';
     }
-  } else if (last && READS.has(last.op)) {
-    return 'a trailing read needs returns';
+    if (!READS.has(last?.op)) return 'returns needs a read at the end';
+  } else if (command.returns === true) {
+    return 'returns needs a read at the end';
+  }
+
+  // The driver gets every read value, in order. A program that names a driver
+  // must therefore be able to produce the block lengths that driver knows, all
+  // from the same device: a 6-byte read or a calibration from one chip and a
+  // sample from another would throw only after the op had already reached the
+  // body. The runtime decode is still the last line for bytes that pass this.
+  const lastRead = readSteps[readSteps.length - 1];
+  if (lastRead?.step.op === 'i2c.read' && typeof lastRead.resource.driver === 'string') {
+    const problem = driverProgramProblem(lastRead.resource.driver, readSteps);
+    if (problem) return problem;
+  }
+  return null;
+}
+
+/**
+ * A driver's input contract, judged statically. Only the driver's own list of
+ * accepted block lengths is checked here; a `$argument` count is refused too,
+ * because the driver cannot decode a length that is unknown until call time.
+ * @param {string} driver
+ * @param {{ step: OpStep, resource: Resource }[]} reads
+ * @returns {string | null}
+ */
+function driverProgramProblem(driver, reads) {
+  const accepted = driverInputs(driver);
+  if (!accepted) return null;
+  if (reads.some(({ step }) => step.op !== 'i2c.read')) {
+    return `driver "${driver}" reads an i2c device; a program with it cannot also read a pin`;
+  }
+  const target = reads[0]?.resource.name;
+  if (reads.some(({ resource }) => resource.name !== target)) {
+    return `driver "${driver}" reads from different devices; one driver decodes one device`;
+  }
+  /** @type {number[]} */
+  const counts = [];
+  for (const { step } of reads) {
+    const count = step.args?.read;
+    if (!Number.isInteger(count)) {
+      return `driver "${driver}" needs fixed read counts, not a substituted one`;
+    }
+    counts.push(/** @type {number} */ (count));
+  }
+  const fits = accepted.some((pattern) => pattern.length === counts.length
+    && pattern.every((count, i) => count === counts[i]));
+  if (!fits) {
+    return `driver "${driver}" needs reads of ${accepted.map((pattern) => pattern.join('+')).join(' or ')} bytes`;
   }
   return null;
 }
@@ -587,6 +640,12 @@ export function expandCommand(command, given, resources) {
       const us = applyMap(input, /** @type {{ from: number[], to: number[] } | undefined} */ (map));
       if (!Number.isFinite(us)) {
         return { ops: [], drop: 'pwm result is not a finite number' };
+      }
+      // The wire's own bound, enforced after substitution and after the map:
+      // a literal 30000 or a map whose `to` runs past one 50 Hz period is not a
+      // pulse the bridge models, and the sender must not be the only one to know.
+      if (us < 0 || us > 20000) {
+        return { ops: [], drop: 'pwm us must be 0..20000' };
       }
       ops.push({
         op,

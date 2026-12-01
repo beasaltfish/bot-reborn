@@ -26,6 +26,13 @@ const TEMP_PRESS_BYTES = 26;
 const HUMIDITY_BYTES = 7;
 const DATA_BYTES = 8;
 
+/**
+ * The read-block sequences this driver can decode. `core/io-program.js` reads
+ * this contract at load: a program whose reads are not one of these can never
+ * produce a reading, so it is refused before the body is asked.
+ */
+export const INPUT_READS = /** @type {const} */ ([[TEMP_PRESS_BYTES, DATA_BYTES], [TEMP_PRESS_BYTES, HUMIDITY_BYTES, DATA_BYTES]]);
+
 /** @typedef {{ temperatureC: number, pressureHpa: number, humidityPct: number | null }} Reading */
 
 /**
@@ -121,9 +128,19 @@ export function decode(values) {
   const p9 = s16(calibration, 22);
   const h1 = calibration[25];
 
+  // A reset or unmeasured chip reports 0x80000 in the raw fields. Decoding it
+  // used to produce a plausible-looking −40 °C/300 hPa reading; it is not a
+  // sample, and the caller is told to enable a measurement.
+  if (p1 === 0) {
+    throw new Error('bme280 pressure calibration is unusable (dig_P1 is 0)');
+  }
+
   const adcP = (data[0] << 12) | (data[1] << 4) | (data[2] >> 4);
   const adcT = (data[3] << 12) | (data[4] << 4) | (data[5] >> 4);
   const adcH = (data[6] << 8) | data[7];
+  if (adcP === 0x80000 || adcT === 0x80000) {
+    throw new Error('bme280 reported no measurement; enable measurement and wait for it to complete');
+  }
 
   // Temperature. t_fine is the shared intermediate the other two use.
   const tVar1 = (adcT / 16384 - t1 / 1024) * t2;
@@ -143,15 +160,16 @@ export function decode(values) {
   pVar1 = (pVar3 + p2 * pVar1) / 524288;
   pVar1 = (1 + pVar1 / 32768) * p1;
 
-  let pressurePa = 30000;
-  if (pVar1 > 0) {
-    let p = 1048576 - adcP;
-    p = ((p - pVar2 / 4096) * 6250) / pVar1;
-    const p9Term = (p9 * p * p) / 2147483648;
-    const p8Term = (p * p8) / 32768;
-    p += (p9Term + p8Term + p7) / 16;
-    pressurePa = clamp(p, 30000, 110000);
+  if (!(pVar1 > 0)) {
+    throw new Error('bme280 pressure calibration is unusable');
   }
+  let pressurePa = 0;
+  let p = 1048576 - adcP;
+  p = ((p - pVar2 / 4096) * 6250) / pVar1;
+  const p9Term = (p9 * p * p) / 2147483648;
+  const p8Term = (p * p8) / 32768;
+  p += (p9Term + p8Term + p7) / 16;
+  pressurePa = clamp(p, 30000, 110000);
   const pressureHpa = round(pressurePa / 100, 2);
 
   // Humidity needs H2..H6 from the separate 0xE1..0xE7 block; a two-read

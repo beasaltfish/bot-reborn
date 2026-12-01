@@ -173,8 +173,12 @@ const env = () => ({
   commands: [
     { name: 'env_read', timeoutMs: 400, returns: true,
       run: [
-        { op: 'i2c.write', args: { target: 'env', write: [36, 231] } },
-        { op: 'i2c.read', args: { target: 'env', read: 6 } },
+        { op: 'i2c.write', args: { target: 'env', write: [136] } },
+        { op: 'i2c.read', args: { target: 'env', read: 26 } },
+        { op: 'i2c.write', args: { target: 'env', write: [225] } },
+        { op: 'i2c.read', args: { target: 'env', read: 7 } },
+        { op: 'i2c.write', args: { target: 'env', write: [247] } },
+        { op: 'i2c.read', args: { target: 'env', read: 8 } },
       ] },
     { name: 'light_read', timeoutMs: 200, returns: true,
       run: [{ op: 'adc.read', args: { target: 'light' } }] },
@@ -211,6 +215,35 @@ test('an adc gpio outside 0..48 is refused', () => {
 test('an i2c speed is a positive whole number', () => {
   const m = { ...env(), resources: [{ ...env().resources[0], speed: 1.5 }, env().resources[1]] };
   assert.match(manifestProblem(m) ?? '', /i2c "env" speed must be a positive whole number/);
+});
+
+test('two devices on one pin pair must share one speed', () => {
+  const other = { ...env().resources[0], name: 'env2', address: 119, driver: undefined, speed: 100000 };
+  const m = { ...env(), resources: [env().resources[0], other, env().resources[1]] };
+  assert.match(manifestProblem(m) ?? '',
+    /i2c resources on sda 8, scl 9 must share one speed/);
+});
+
+test('two resources at one bus endpoint are refused', () => {
+  const other = { ...env().resources[0], name: 'env2' };
+  const m = { ...env(), resources: [env().resources[0], other, env().resources[1]] };
+  assert.match(manifestProblem(m) ?? '',
+    /two i2c resources use sda 8, scl 9 at address 118/);
+});
+
+test('a bme280 program with a 6-byte read is refused at load', () => {
+  const m = {
+    ...env(),
+    commands: [{
+      name: 'env_read', timeoutMs: 400, returns: true,
+      run: [
+        { op: 'i2c.write', args: { target: 'env', write: [136] } },
+        { op: 'i2c.read', args: { target: 'env', read: 6 } },
+      ],
+    }],
+  };
+  assert.match(manifestProblem(m) ?? '',
+    /driver "bme280" needs reads of 26\+8 or 26\+7\+8 bytes/);
 });
 
 test('an i2c driver is a non-empty name', () => {

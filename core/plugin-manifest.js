@@ -51,6 +51,12 @@ export function resourcesProblem(resources) {
   if (!Array.isArray(resources)) return 'resources must be an array';
   /** @type {Set<string>} */
   const names = new Set();
+  /** One speed per (sda, scl) pair: two devices on one bus share its clock. */
+  /** @type {Map<string, number | undefined>} */
+  const busSpeeds = new Map();
+  /** One device per (sda, scl, address): duplicate endpoints are a bus fault. */
+  /** @type {Set<string>} */
+  const endpoints = new Set();
   for (const resource of resources) {
     if (!isObject(resource)) return 'resources must be a list of resources';
     if (!isText(resource.name)) return 'a resource has no name';
@@ -127,6 +133,16 @@ export function resourcesProblem(resources) {
       if (resource.speed !== undefined && (!Number.isInteger(resource.speed) || resource.speed <= 0)) {
         return `i2c "${resource.name}" speed must be a positive whole number`;
       }
+      const bus = `${resource.sda}:${resource.scl}`;
+      if (busSpeeds.has(bus) && busSpeeds.get(bus) !== resource.speed) {
+        return `i2c resources on sda ${resource.sda}, scl ${resource.scl} must share one speed`;
+      }
+      busSpeeds.set(bus, resource.speed);
+      const endpoint = `${bus}:${resource.address}`;
+      if (endpoints.has(endpoint)) {
+        return `two i2c resources use sda ${resource.sda}, scl ${resource.scl} at address ${resource.address}`;
+      }
+      endpoints.add(endpoint);
       // The name must be a decoder this brain actually has: a typo used to
       // load and then read bytes nobody could interpret. No driver at all is
       // allowed — the program then returns its raw bytes.

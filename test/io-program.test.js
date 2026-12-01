@@ -8,7 +8,9 @@ const resources = [
 ];
 const env = { kind: 'i2c', name: 'env', sda: 8, scl: 9, address: 118, speed: 400000, driver: 'bme280' };
 const light = { kind: 'adc', name: 'light', gpio: 34, atten: '11db' };
-const buses = [...resources, env, light];
+/** An i2c target with no driver: raw bytes, so byte-count tests need no contract. */
+const plain = { kind: 'i2c', name: 'plain', sda: 10, scl: 11, address: 119 };
+const buses = [...resources, env, light, plain];
 const point = {
   name: 'point', timeoutMs: 500,
   args: { type: 'object', required: ['angle'], properties: { angle: { type: 'integer', minimum: 0, maximum: 180 } } },
@@ -127,14 +129,14 @@ test('a valid i2c command expands to its target and byte count', () => {
   const command = {
     name: 'env_read', timeoutMs: 400, returns: true,
     run: [
-      { op: 'i2c.write', args: { target: 'env', write: [36, 231] } },
-      { op: 'i2c.read', args: { target: 'env', read: 6 } },
+      { op: 'i2c.write', args: { target: 'plain', write: [36, 231] } },
+      { op: 'i2c.read', args: { target: 'plain', read: 6 } },
     ],
   };
   assert.equal(commandProblem(command, buses), null);
   assert.deepEqual(expandCommand(command, {}, buses).ops, [
-    { op: 'i2c.write', args: { target: 'env', write: [36, 231] }, timeoutMs: 400 },
-    { op: 'i2c.read', args: { target: 'env', read: 6 }, timeoutMs: 400 },
+    { op: 'i2c.write', args: { target: 'plain', write: [36, 231] }, timeoutMs: 400 },
+    { op: 'i2c.read', args: { target: 'plain', read: 6 }, timeoutMs: 400 },
   ]);
 });
 
@@ -157,8 +159,8 @@ test('an i2c read needs a write to the same device first', () => {
   const valid = {
     ...bare,
     run: [
-      { op: 'i2c.write', args: { target: 'env', write: [0x00] } },
-      { op: 'i2c.read', args: { target: 'env', read: 6 } },
+      { op: 'i2c.write', args: { target: 'plain', write: [0x00] } },
+      { op: 'i2c.read', args: { target: 'plain', read: 6 } },
     ],
   };
   assert.equal(commandProblem(valid, buses), null);
@@ -236,8 +238,8 @@ test('i2c reads and writes stay inside their byte bounds', () => {
   const read = (read) => commandProblem(/** @type {import('../core/io-program.js').Command} */ ({
     name: 'probe', timeoutMs: 500, returns: true,
     run: [
-      { op: 'i2c.write', args: { target: 'env', write: [0x00] } },
-      { op: 'i2c.read', args: { target: 'env', read } },
+      { op: 'i2c.write', args: { target: 'plain', write: [0x00] } },
+      { op: 'i2c.read', args: { target: 'plain', read } },
     ],
   }), buses) ?? '';
   assert.match(read(0), /i2c\.read needs a read of 1\.\.64 bytes/);
@@ -262,14 +264,14 @@ test('a substituted i2c read count is checked again after substitution', () => {
   const command = {
     name: 'env_read', timeoutMs: 500, returns: true,
     run: [
-      { op: 'i2c.write', args: { target: 'env', write: [0x00] } },
-      { op: 'i2c.read', args: { target: 'env', read: '$count' } },
+      { op: 'i2c.write', args: { target: 'plain', write: [0x00] } },
+      { op: 'i2c.read', args: { target: 'plain', read: '$count' } },
     ],
   };
   assert.equal(commandProblem(command, buses), null);
   assert.deepEqual(expandCommand(command, { count: 6 }, buses).ops, [
-    { op: 'i2c.write', args: { target: 'env', write: [0x00] }, timeoutMs: 500 },
-    { op: 'i2c.read', args: { target: 'env', read: 6 }, timeoutMs: 500 },
+    { op: 'i2c.write', args: { target: 'plain', write: [0x00] }, timeoutMs: 500 },
+    { op: 'i2c.read', args: { target: 'plain', read: 6 }, timeoutMs: 500 },
   ]);
 
   for (const count of [0, 65, 6.5, '$evil']) {
@@ -414,6 +416,94 @@ test('returns needs a read at the end, and every read is part of its result', ()
     commandProblem({ ...point, run: [{ op: 'pin.read', args: { pin: 'button' } }] }, resources) ?? '',
     /a trailing read needs returns/,
   );
+});
+
+test('a driver refuses a program whose reads it can never decode', () => {
+  /** @type {import('../core/io-program.js').Command} */
+  const six = {
+    name: 'env_read', timeoutMs: 400, returns: true,
+    run: [
+      { op: 'i2c.write', args: { target: 'env', write: [0x88] } },
+      { op: 'i2c.read', args: { target: 'env', read: 6 } },
+    ],
+  };
+  assert.match(commandProblem(six, buses) ?? '', /driver "bme280" needs reads of 26\+8 or 26\+7\+8 bytes/);
+
+  // The two accepted shapes load: 26+8, and 26+7+8.
+  const two = {
+    ...six,
+    run: [
+      { op: 'i2c.write', args: { target: 'env', write: [0x88] } },
+      { op: 'i2c.read', args: { target: 'env', read: 26 } },
+      { op: 'i2c.write', args: { target: 'env', write: [0xf7] } },
+      { op: 'i2c.read', args: { target: 'env', read: 8 } },
+    ],
+  };
+  assert.equal(commandProblem(two, buses), null);
+  const three = {
+    ...six,
+    run: [
+      { op: 'i2c.write', args: { target: 'env', write: [0x88] } },
+      { op: 'i2c.read', args: { target: 'env', read: 26 } },
+      { op: 'i2c.write', args: { target: 'env', write: [0xe1] } },
+      { op: 'i2c.read', args: { target: 'env', read: 7 } },
+      { op: 'i2c.write', args: { target: 'env', write: [0xf7] } },
+      { op: 'i2c.read', args: { target: 'env', read: 8 } },
+    ],
+  };
+  assert.equal(commandProblem(three, buses), null);
+
+  // A count that only exists after substitution cannot be held to the contract.
+  const dynamic = {
+    ...two,
+    run: [
+      { op: 'i2c.write', args: { target: 'env', write: [0x88] } },
+      { op: 'i2c.read', args: { target: 'env', read: '$count' } },
+      { op: 'i2c.write', args: { target: 'env', write: [0xf7] } },
+      { op: 'i2c.read', args: { target: 'env', read: 8 } },
+    ],
+  };
+  assert.match(commandProblem(dynamic, buses) ?? '', /needs fixed read counts/);
+});
+
+test('a driver refuses reads from two devices, even when each is valid alone', () => {
+  const second = { kind: 'i2c', name: 'second', sda: 12, scl: 13, address: 120, driver: 'bme280' };
+  /** @type {import('../core/io-program.js').Command} */
+  const mixed = {
+    name: 'mixed', timeoutMs: 400, returns: true,
+    run: [
+      { op: 'i2c.write', args: { target: 'env', write: [0x88] } },
+      { op: 'i2c.read', args: { target: 'env', read: 26 } },
+      { op: 'i2c.write', args: { target: 'second', write: [0xf7] } },
+      { op: 'i2c.read', args: { target: 'second', read: 8 } },
+    ],
+  };
+  assert.match(commandProblem(mixed, [...buses, second]) ?? '',
+    /driver "bme280" reads from different devices/);
+});
+
+test('a read before a later write is refused instead of silently dropped', () => {
+  /** @type {import('../core/io-program.js').Command} */
+  const dropped = {
+    name: 'light_then_led', timeoutMs: 500,
+    run: [
+      { op: 'adc.read', args: { target: 'light' } },
+      { op: 'pin.write', args: { pin: 'sig', level: 1 } },
+    ],
+  };
+  assert.match(commandProblem(dropped, buses) ?? '',
+    /a read is only data for a returning result; add returns and end on a read/);
+});
+
+test('pwm past one 50 Hz period is refused after substitution', () => {
+  const raw = { ...point, args: undefined, run: [{ op: 'pwm', args: { pin: 'sig', value: 20001 } }] };
+  assert.match(expandCommand(raw, {}, resources).drop ?? '', /pwm us must be 0\.\.20000/);
+  const mapped = {
+    ...point,
+    args: undefined,
+    run: [{ op: 'pwm', args: { pin: 'sig', value: 180, map: { from: [0, 180], to: [0, 30000] } } }],
+  };
+  assert.match(expandCommand(mapped, {}, resources).drop ?? '', /pwm us must be 0\.\.20000/);
 });
 
 test('a read must target a gpio input', () => {
