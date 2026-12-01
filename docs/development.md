@@ -356,6 +356,43 @@ frames cross it (`server/screen-link.js`): the handshake is the body link's,
 and each frame is already sized for the panel that asked for it. Two animators
 produce those frames, the pet's and the tarot reader's, in `server/robot.js`.
 
+**Where the frames come from.** `display.anims` names the source. `pet` and
+`tarot` are built in (`server/pet/frames/`, `server/tarot/cards/`), loaded once
+at startup and shared by every character. Any other name is a body's own source,
+read from the `frames/` directory inside that body's directory — beside its
+`body.json` (`~/.bot-reborn/bodies/<id>/frames/`). `server/plugin-bodies.js`
+records the path on the body (`framesDir`) only after finding the directory
+itself, never from a path a manifest wrote, so a custom name cannot point the
+brain at another body's files. A custom source is drawn by the pet animator
+because the directory is in the pet's format:
+
+```
+frames/
+  manifest.json
+  160x128/<anim>/000.jpg …
+  240x240/<anim>/000.jpg …
+  320x240/<anim>/000.jpg …
+```
+
+`manifest.json` lists the panel `sizes` and the `anims` map; each animation names
+`fps`, `frames` (the count) and `loop`. The pet animator asks for the three
+rests (`rest-lie`, `rest-sit`, `rest-stand`), the transitions between them
+(`lie-sit`, `sit-lie`, `lie-stand`, `stand-lie`, `sit-stand`, `stand-sit`) and
+the two tricks (`shake`, `spin`); a custom body can carry all of them or fewer.
+An animation is loaded only when every frame exists at every size the manifest
+lists, because half an animation would stutter — a missing file leaves that
+animation out with one line, and the rest still load.
+
+A missing custom frame set is not a crash: the body connects and answers, the
+pet animator simply never starts, the screen stays blank, and one line says why
+(`screen: no frames directory for <name> — the screen will stay blank`, the
+manifest loader's sentence, or `… has no animations …`). The answer is cached
+with the body's frames, so a reconnect does not repeat the line, and a missing
+source never falls back to the built-in dog. `pet` and `tarot` are the only art
+committed to this repository; a plugin brings its own `frames/`, and no custom
+frame set ships here. The admin shows the effective source and where those
+files go and offers no upload — the page cannot write the body's directory.
+
 A **caption** is the reply written across the bottom of that frame. It is
 opt-in per character: `display.caption` is `{ lines, maxChars }`, the templates
 carry only `anims` (`core/bodies.js`), and `server/robot.js` builds a caption

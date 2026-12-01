@@ -171,9 +171,22 @@ export function DisplayEditor({ display, hasScreen, update }: {
     );
   }
 
+  // The effective source, read-only: `pet` and `tarot` are renderers in this
+  // repository; any other name is the body's own `frames/` directory. The page
+  // cannot read that directory, and the frames are files the body owns, so a
+  // source line and where to put them is all this section can honestly offer.
+  const source = display?.anims;
+  const custom = typeof source === 'string' && source !== '' && source !== 'pet' && source !== 'tarot';
+
   return (
     <section className="display-editor">
       <h3>{t('displayTitle')}</h3>
+      {typeof source === 'string' && source !== '' && (
+        <p className="hint">
+          {t('displaySource')}: <code>{source}</code>
+        </p>
+      )}
+      {custom && <p className="hint">{t('displayFramesHint')}</p>}
       <p className="hint">{t('displayHint')}</p>
       <label className="display-toggle">
         <input type="checkbox" checked={on} onChange={(e) => toggle(e.target.checked)} />

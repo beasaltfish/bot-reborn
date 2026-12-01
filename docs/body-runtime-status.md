@@ -27,6 +27,13 @@ rebuild the context from the diff.
   pin allowlist and restores `safe`; `firmware:test` covers the parse, the
   table, write/read and the full loop. The ESP-IDF app that would use these on
   a board is not written yet.
+- Stage 4a's custom display source is done: a body whose `display.anims` is not
+  `pet`/`tarot` draws the frames in `frames/` beside its `body.json`, loaded
+  with the pet manifest format (`server/screen/source.js`; `framesForBody` in
+  `server/brain-server.js`). The directory is anchored to the plugin's own
+  folder, cached per directory; a missing set logs one line and leaves the
+  screen blank without falling back to the built-in dog. The admin's Display
+  section shows the effective source read-only.
 - Stage 3a's brain and simulator work is done. A manifest may declare `i2c` and
   `adc` resources (Task 1); `core/drivers/` is a closed decoder registry whose
   first driver is `bme280`, two reads or three with the humidity calibration
@@ -84,11 +91,16 @@ Until that app exists the shipped firmware still says protocol 2 and has no
 - [ ] Protocol 2 body still falls back to the native templates; a plugin body
       over protocol 2 still gets `bridge`.
 
-### 3. Stage 4: device drivers
+### 3. Stage 4: device drivers (custom frames done, 4a)
 
-`device.sample`, `device.measure` and `device.write` stay simulator-only in
-stage 3a/3b and are **stage 4**, not part of the bridge app:
+The custom display source is done and is the 4a slice. What remains in stage 4
+is the WS2812 channel and the `device.*` drivers, still simulator-only in stage
+3a/3b:
 
+- [x] Custom display source: `display.anims` names the body's own `frames/`
+      directory, read in the pet format (stage 4a).
+- [ ] WS2812 as a display/output channel on the bridge, beyond the bench's
+      `device.write` model.
 - [ ] Device drivers for the four device ops: `bme280`, `hc-sr04`,
       `tb6612fng`, `ws2812`, plus the composed `sonar-servo` and
       `bme280-display`. None are in `bridge_io` yet.

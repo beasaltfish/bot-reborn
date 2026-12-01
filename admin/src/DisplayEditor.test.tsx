@@ -13,7 +13,7 @@ import { bodyProblem, resolveBody } from '../../core/bodies.js';
 import { characterById, createCharacter, patchCharacter } from '../../server/characters.js';
 import type { Detail, Patch } from './types';
 
-const detail = (id: 'pet' | 'none' = 'pet'): Detail => ({
+const detail = (id: 'pet' | 'tarot' | 'none' = 'pet'): Detail => ({
   id: 'A', name: 'A', token: 'ab'.repeat(16), config: {
     stt: { baseURL: '', apiKey: '', model: '', prompt: '' },
     llm: { baseURL: '', apiKey: '', model: '' },
@@ -257,6 +257,41 @@ describe('Display editor', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent(/no screen attached/);
     expect(screen.queryByRole('img', { name: /caption preview/i })).toBeNull();
     expect(revokeObjectURL).toHaveBeenCalledWith('blob:caption-preview');
+  });
+
+  it('shows the built-in animation source as a read-only line', () => {
+    // `pet` and `tarot` are renderers in this repository, not a directory the
+    // body brought: the line names the source and nothing more.
+    stubBrain();
+    for (const id of ['pet', 'tarot'] as const) {
+      const view = render(<BodyTab detail={detail(id)} update={vi.fn()} />);
+      expect(screen.getByText(/animation source/i)).toHaveTextContent(id);
+      expect(screen.queryByText(/frames\//i)).toBeNull();
+      view.unmount();
+    }
+  });
+
+  it('names a custom source and says where its frames live', () => {
+    // Any other `anims` name is the body's own `frames/` directory, in the
+    // pet format. The admin cannot read that directory, so one line says where
+    // it is instead of pretending to show or edit it.
+    stubBrain();
+    const d = detail('pet');
+    d.config.body.display = { anims: 'my-dog' };
+    render(<BodyTab detail={d} update={vi.fn()} />);
+    expect(screen.getByText(/animation source/i)).toHaveTextContent('my-dog');
+    expect(screen.getByText(/frames\//i)).toHaveTextContent(/manifest\.json/i);
+  });
+
+  it('offers no control that uploads frames', () => {
+    // The frames are files the body owns, not something this page writes: a
+    // file picker here would be a button that cannot do what it says.
+    stubBrain();
+    const d = detail('pet');
+    d.config.body.display = { anims: 'my-dog' };
+    render(<BodyTab detail={d} update={vi.fn()} />);
+    expect(document.querySelector('input[type="file"]')).toBeNull();
+    expect(screen.queryByRole('button', { name: /upload|choose file|frames/i })).toBeNull();
   });
 
   it('shows a hint and no controls on a body with no screen', () => {
