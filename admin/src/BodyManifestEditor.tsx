@@ -14,6 +14,10 @@
 // sections from the effective body the page resolved, so a copy of the pet
 // carries the pet's abilities, actions and facts rather than a bare name.
 //
+// A removed row takes its wires with it: a link that named one of the row's
+// pins would be one the loader refuses on the next load, so the form drops it
+// here rather than leave the person with a body that cannot be saved.
+//
 // The save is the v2 manifest: `hardware` and `tools` sections, which is what
 // `/api/bodies/save` normalizes and writes. A field this form does not edit —
 // the constraints, the display, the behaviors, the note, or anything a later
@@ -24,6 +28,8 @@
 import { useRef, useState } from 'react';
 import { labelOf } from '../../core/bodies.js';
 import { manifestProblem, normalizeManifest } from '../../core/plugin-manifest.js';
+import { profileById } from '../../sim/devices/profiles.js';
+import { PARTS } from '../../sim/parts.js';
 import { t } from './i18n';
 import type { BodyAction } from './types';
 
@@ -42,6 +48,15 @@ type Resource = {
   atten?: string,
   driver?: string,
   part?: string,
+  // The pins a `device` resource owns; the form keeps such a row as it came in,
+  // but the wires and the free-pin search must still see them.
+  trig?: number,
+  echo?: number,
+  din?: number,
+  sig?: number,
+  ain1?: number,
+  ain2?: number,
+  pwma?: number,
 };
 
 /** A row and the identity it keeps while a person retypes its name: the pin
@@ -57,18 +72,76 @@ type Kind = typeof KINDS[number];
 /** The gains an adc input may carry, in the loader's spelling. */
 const ADC_ATTEN = ['0db', '2.5db', '6db', '11db'] as const;
 
-/** The lowest pins no resource has claimed yet. A new row starts on free
- * hardware rather than refusing its own default. */
-function freePins(rows: Row[], count: number): number[] {
-  const used = new Set<number>();
-  for (const { resource } of rows) {
-    for (const pin of [resource.gpio, resource.sda, resource.scl]) {
-      if (typeof pin === 'number') used.add(pin);
-    }
+/** Every pin field a resource can carry, in the loader's spelling. */
+const PIN_FIELDS = ['gpio', 'sda', 'scl', 'trig', 'echo', 'din', 'sig', 'ain1', 'ain2', 'pwma'] as const;
+
+/** A profile point (`GPIO12`) as the manifest's pin number. */
+function pinNumber(point: unknown): number | undefined {
+  const match = /^GPIO(\d+)$/.exec(String(point));
+  return match ? Number(match[1]) : undefined;
+}
+
+/** A wire end (`esp:GPIO12`) as a pin number; other ends are not the board's. */
+function wiredPin(point: unknown): number | undefined {
+  const match = /^esp:GPIO(\d+)$/.exec(String(point));
+  return match ? Number(match[1]) : undefined;
+}
+
+/** The board the bench seats. The catalogue has one profile; a manifest's pins
+ * are numbers, the profile names them `GPIO<n>`. */
+const BOARD = profileById('esp32-s3-bot-reborn');
+
+/** The board's exposed pins, low to high. */
+const BOARD_PINS = PARTS.esp32.pins
+  .map((pin) => pinNumber(pin.name))
+  .filter((pin): pin is number => pin !== undefined)
+  .sort((a, b) => a - b);
+
+/** The pins the profile keeps for itself: exposed board pins it does not offer
+ * as a pwm — the strapping pins, the USB pair, GPIO45/46. Derived from
+ * `sim/devices/profiles.js` rather than copied, so a board change cannot leave
+ * a stale list here. */
+const RESERVED_PINS = new Set(BOARD_PINS
+  .filter((pin) => !(BOARD?.pwmPins ?? []).some((point) => pinNumber(point) === pin)));
+
+/** The pins a new gpio or i2c row may take at all. */
+const FREE_BOARD_PINS = BOARD_PINS.filter((pin) => !RESERVED_PINS.has(pin));
+
+/** The profile's adc pins, low to high. `adcPins` is broad — it names the
+ * strapping pin and the USB pair too — so the board's reserved set goes first:
+ * a default on GPIO3 or GPIO19 is exactly what this search exists to avoid. */
+const ADC_PINS = (BOARD?.adcPins ?? [])
+  .map((point) => pinNumber(point))
+  .filter((pin): pin is number => pin !== undefined && !RESERVED_PINS.has(pin))
+  .sort((a, b) => a - b);
+
+/** The profile's first i2c bus, as pin numbers, when the board declares one. */
+const I2C_BUS = (() => {
+  const bus = BOARD?.i2cBuses?.[0];
+  const sda = pinNumber(bus?.sda);
+  const scl = pinNumber(bus?.scl);
+  return sda !== undefined && scl !== undefined ? { sda, scl } : undefined;
+})();
+
+/** Every pin a row owns: a gpio's or adc's `gpio`, an i2c's two bus lines, a
+ * device's declared inputs. One set, because the free-pin search, the wire
+ * drop and the reserved-pin rule all ask the same question. */
+function pinsOf(resource: Resource): Set<number> {
+  const pins = new Set<number>();
+  for (const field of PIN_FIELDS) {
+    const pin = resource[field];
+    if (typeof pin === 'number') pins.add(pin);
   }
+  return pins;
+}
+
+/** The lowest `count` pins from `pool` that no row has claimed. */
+function takeFree(pool: number[], used: Set<number>, count: number): number[] {
   const free: number[] = [];
-  for (let pin = 0; pin <= 48 && free.length < count; pin++) {
-    if (!used.has(pin)) free.push(pin);
+  for (const pin of pool) {
+    if (used.has(pin)) continue;
+    free.push(pin);
+    if (free.length === count) break;
   }
   return free;
 }
@@ -82,16 +155,25 @@ function freeName(rows: Row[], kind: Kind): string {
   return `${kind}${n}`;
 }
 
-/** A fresh row of `kind`, on free pins and under a free name. An i2c address
- * defaults to 0x48, a common device address, only because it is editable. */
+/** A fresh row of `kind`, on the board's free pins and under a free name: a
+ * gpio takes the lowest free pin the profile does not reserve, an adc the
+ * lowest free adc pin, and an i2c the profile's own bus when both lines are
+ * free. An i2c address defaults to 0x48, a common device address. */
 function newRow(rows: Row[], kind: Kind, uid: number): Row {
-  const [first, second] = freePins(rows, kind === 'i2c' ? 2 : 1);
+  const used = new Set<number>();
+  for (const row of rows) for (const pin of pinsOf(row.resource)) used.add(pin);
   const name = freeName(rows, kind);
+  const first = takeFree(FREE_BOARD_PINS, used, 1)[0];
+  const adc = takeFree(ADC_PINS, used, 1)[0];
+  const bus = I2C_BUS && !used.has(I2C_BUS.sda) && !used.has(I2C_BUS.scl)
+    ? [I2C_BUS.sda, I2C_BUS.scl]
+    : null;
+  const [sda, scl] = bus ?? takeFree(FREE_BOARD_PINS, used, 2);
   const resource: Resource = kind === 'i2c'
-    ? { kind, name, sda: first, scl: second, address: 0x48 }
+    ? { kind, name, sda, scl, address: 0x48 }
     : kind === 'adc'
-      ? { kind, name, gpio: first }
-      : { kind, name, gpio: first, direction: 'input' };
+      ? { kind, name, gpio: adc ?? first ?? 0 }
+      : { kind, name, gpio: first ?? 0, direction: 'input' };
   return { uid, resource };
 }
 
@@ -185,6 +267,12 @@ export function BodyManifestEditor({ body, manifest, resources, commands, action
   const seed = body.template ?? body.id;
   const [id, setId] = useState('');
   const [rows, setRows] = useState<Row[]>(() => resources.map((resource, uid) => ({ uid, resource: structuredClone(resource) })));
+  // The wires live here too: removing a row must drop the links that named its
+  // pins, or the form saves a body the loader refuses. Seeded from the prop and
+  // otherwise the file's own, untouched.
+  const [links, setLinks] = useState<any[] | undefined>(
+    () => (Array.isArray(wiring?.links) ? structuredClone(wiring.links) : undefined),
+  );
   // One counter for the life of the form: a row's identity never changes, so a
   // retyped name cannot make the pin remap follow the wrong row.
   const nextUid = useRef(rows.length);
@@ -207,6 +295,22 @@ export function BodyManifestEditor({ body, manifest, resources, commands, action
   };
 
   /**
+   * Remove a row and the wires to its pins. A bench wire is the board pin on one
+   * end; a link that names a pin nothing declares any more is exactly what
+   * `wiringProblem` refuses, so the form must not leave one behind. Links whose
+   * ends are parts (or `esp:GND`) name no pin of the row and stay.
+   */
+  const remove = (row: Row) => {
+    const pins = pinsOf(row.resource);
+    setRows((all) => all.filter((each) => each.uid !== row.uid));
+    if (pins.size === 0) return;
+    setLinks((all) => all?.filter((link) => {
+      const ends = [wiredPin(link?.a), wiredPin(link?.b)];
+      return !ends.some((pin) => pin !== undefined && pins.has(pin));
+    }));
+  };
+
+  /**
    * The wiring with this pin moved. A bench wire names `esp:GPIO<n>` on one end,
    * so a pin change that left the link alone would be a body the loader refuses
    * — the pin is declared and the wire points at the old one. Only a link that
@@ -214,10 +318,10 @@ export function BodyManifestEditor({ body, manifest, resources, commands, action
    *
    * Only a `gpio` row owns its wire: an i2c device shares its two bus lines with
    * every other device on the bus, and an adc input's line is not something this
-   * table may guess at, so both are noted under the rows as moved by hand.
+   * table may guess at, so both are refused until the wire is moved by hand.
    */
   const wiringFor = () => {
-    if (!wiring || !Array.isArray(wiring.links)) return wiring;
+    if (!links) return wiring;
     /** @type {Map<number, number>} */
     const moved = new Map();
     const before = new Map(resources.map((resource, uid) => [uid, resource]));
@@ -231,7 +335,7 @@ export function BodyManifestEditor({ body, manifest, resources, commands, action
     }
     return {
       ...wiring,
-      links: wiring.links.map((/** @type {any} */ link: any) => ({
+      links: links.map((/** @type {any} */ link: any) => ({
         ...link,
         a: String(link.a).replace(/^esp:GPIO(\d+)$/, (whole: string, n: string) => (moved.has(Number(n)) ? `esp:GPIO${moved.get(Number(n))}` : whole)),
         b: String(link.b).replace(/^esp:GPIO(\d+)$/, (whole: string, n: string) => (moved.has(Number(n)) ? `esp:GPIO${moved.get(Number(n))}` : whole)),
@@ -465,7 +569,8 @@ export function BodyManifestEditor({ body, manifest, resources, commands, action
                 type="button"
                 className="secondary"
                 aria-label={`${t('manifestRemove')} (${name})`}
-                onClick={() => setRows((all) => all.filter((row) => row.uid !== uid))}
+                title={t('manifestRemoveHint')}
+                onClick={() => remove({ uid, resource })}
               >
                 {t('manifestRemove')}
               </button>
@@ -473,6 +578,7 @@ export function BodyManifestEditor({ body, manifest, resources, commands, action
           );
         })}
       </div>
+      <p className="hint">{t('manifestRemoveHint')}</p>
       <div className="manifest-add">
         <label>
           {t('manifestNewKind')}
@@ -483,7 +589,13 @@ export function BodyManifestEditor({ body, manifest, resources, commands, action
         <button
           type="button"
           className="secondary"
-          onClick={() => setRows((all) => [...all, newRow(all, kind, nextUid.current++)])}
+          onClick={() => {
+            // Outside the updater: a StrictMode double render must not consume
+            // two uids for one row.
+            const uid = nextUid.current;
+            nextUid.current += 1;
+            setRows((all) => [...all, newRow(all, kind, uid)]);
+          }}
         >
           {t('manifestAddResource')}
         </button>

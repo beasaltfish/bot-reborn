@@ -174,6 +174,13 @@ table.criteria td:nth-child(2) input { width: 100%; box-sizing: border-box; }
   font-size: 13px; color: var(--muted); }
 .body-manifest input, .body-manifest select { padding: 6px 8px; border: 2px solid var(--line);
   border-radius: 10px; background: var(--bg); color: var(--fg); min-width: 0; }
+/* The generic button comes first: a row's own button rules below are the same
+   specificity and must win by source order. */
+.body-manifest button { padding: 7px 16px; border-radius: 12px; border: 2px solid var(--line);
+  background: var(--fill); color: var(--fg); font-weight: 600; cursor: pointer;
+  box-shadow: 2px 2px 0 var(--line); align-self: start; }
+.body-manifest button.secondary { background: var(--panel); box-shadow: none; }
+.body-manifest button:disabled { opacity: 0.55; cursor: progress; box-shadow: none; }
 .manifest-resources { display: flex; flex-direction: column; gap: 8px; }
 /* One resource is one line of fields; it wraps on a narrow pane instead of
    squeezing the inputs past readability. */
@@ -183,15 +190,10 @@ table.criteria td:nth-child(2) input { width: 100%; box-sizing: border-box; }
   font-size: 13px; color: var(--muted); }
 .manifest-resource input[type="number"] { width: 5.5em; }
 .manifest-resource > .hint { flex-basis: 100%; }
-.manifest-resource > button { align-self: end; margin-left: auto; }
+.body-manifest .manifest-resource > button { align-self: end; margin-left: auto; }
 .manifest-kind { align-self: center; min-width: 3em; font-family: ui-monospace, Menlo, monospace;
   font-size: 13px; color: var(--accent); }
 .manifest-add { display: flex; flex-wrap: wrap; gap: 8px; align-items: end; }
 .manifest-add label { min-width: 10em; }
-.manifest-add > button { align-self: end; }
-.body-manifest button { padding: 7px 16px; border-radius: 12px; border: 2px solid var(--line);
-  background: var(--fill); color: var(--fg); font-weight: 600; cursor: pointer;
-  box-shadow: 2px 2px 0 var(--line); align-self: start; }
-.body-manifest button.secondary { background: var(--panel); box-shadow: none; }
-.body-manifest button:disabled { opacity: 0.55; cursor: progress; box-shadow: none; }
+.body-manifest .manifest-add > button { align-self: end; }
 @media (max-width: 720px) { .body-tab { grid-template-columns: 1fr; } }

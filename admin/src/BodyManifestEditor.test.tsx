@@ -7,6 +7,7 @@ import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { TEMPLATES, registerPlugins } from '../../core/bodies.js';
+import { profileById } from '../../sim/devices/profiles.js';
 import { PARTS } from '../../sim/parts.js';
 import { BodyManifestEditor, PART_OF } from './BodyManifestEditor';
 
@@ -263,7 +264,7 @@ describe('typed resources', () => {
     expect(sent().hardware.resources[0]).toEqual({ kind: 'gpio', name: 'led', gpio: 5, direction: 'input' });
   });
 
-  it('leaves an i2c pin’s wiring alone, because it is moved by hand', async () => {
+  it('leaves an i2c pin’s wiring alone, so the wire is changed by hand', async () => {
     renderEditor({
       resources: [
         { kind: 'gpio', name: 'led', gpio: 5, direction: 'output', safe: 0 },
@@ -280,6 +281,68 @@ describe('typed resources', () => {
     const body = sent();
     expect(body.hardware.resources[1].sda).toBe(10);
     expect(body.wiring.links).toEqual([{ a: 'esp:GPIO5', b: 'led:A' }]);
+  });
+
+  it('removes a row and the wires that named its pins', async () => {
+    renderEditor({
+      resources: [
+        { kind: 'gpio', name: 'led', gpio: 5, direction: 'output', safe: 0 },
+        { kind: 'gpio', name: 'fan', gpio: 4, direction: 'output', safe: 0 },
+      ],
+      wiring: {
+        links: [
+          { a: 'esp:GPIO5', b: 'led:A' },
+          { a: 'esp:GPIO4', b: 'fan:A' },
+          { a: 'fan:K', b: 'esp:GND' },
+        ],
+      },
+    });
+    await userEvent.click(screen.getByText(/Pins and examples of led-module/));
+    await userEvent.type(screen.getByLabelText(/Save as/), 'bench-led');
+    await userEvent.click(screen.getByRole('button', { name: 'Remove (fan)' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Save as a new body' }));
+    const body = sent();
+    expect(body.hardware.resources).toEqual([
+      { kind: 'gpio', name: 'led', gpio: 5, direction: 'output', safe: 0 },
+    ]);
+    // The row's board wire is gone; the link between parts, which named no
+    // pin of the row, is the person's and stays.
+    expect(body.wiring.links).toEqual([
+      { a: 'esp:GPIO5', b: 'led:A' },
+      { a: 'fan:K', b: 'esp:GND' },
+    ]);
+  });
+});
+
+describe('a new row’s defaults', () => {
+  it('lands on the board’s free pins, and an i2c device on the profile’s bus', async () => {
+    const profile = profileById('esp32-s3-bot-reborn');
+    expect(profile).toBeDefined();
+    renderEditor();
+    await userEvent.click(screen.getByText(/Pins and examples of led-module/));
+    await userEvent.type(screen.getByLabelText(/Save as/), 'bench-pins');
+    for (const each of ['i2c', 'gpio', 'adc']) {
+      await userEvent.selectOptions(screen.getByLabelText(/new resource/), each);
+      await userEvent.click(screen.getByRole('button', { name: 'Add resource' }));
+    }
+    await userEvent.click(screen.getByRole('button', { name: 'Save as a new body' }));
+    // No refusal: the defaults are a body the loader accepts.
+    expect(screen.queryByText(/server would refuse/)).toBeNull();
+    expect(globalThis.fetch).toHaveBeenCalled();
+    const resources = sent().hardware.resources;
+    const added = (kind: string, name: string) => resources.find((each: any) => each.kind === kind && each.name === name);
+    const bus = profile!.i2cBuses[0];
+    expect(added('i2c', 'i2c1')).toMatchObject({
+      sda: Number(bus.sda.slice('GPIO'.length)),
+      scl: Number(bus.scl.slice('GPIO'.length)),
+    });
+    // A reserved pin (strapping, USB, GPIO45/46) is never the default: the
+    // profile's pwm list is exactly the exposed pins it does not reserve.
+    const gpio = added('gpio', 'gpio1');
+    expect(profile!.pwmPins).toContain(`GPIO${gpio.gpio}`);
+    const adc = added('adc', 'adc1');
+    expect(profile!.adcPins).toContain(`GPIO${adc.gpio}`);
+    expect(profile!.pwmPins).toContain(`GPIO${adc.gpio}`);
   });
 });
 
@@ -339,5 +402,22 @@ describe('the server’s resource rules, before the POST', () => {
     await userEvent.type(address, '200');
     await userEvent.click(screen.getByRole('button', { name: 'Save as a new body' }));
     await refuses(/address 0\.\.127/);
+  });
+
+  it('refuses an i2c pin moved off a wire that still names it', async () => {
+    renderEditor({
+      resources: [
+        { kind: 'gpio', name: 'led', gpio: 5, direction: 'output', safe: 0 },
+        { kind: 'i2c', name: 'env', sda: 8, scl: 9, address: 118 },
+      ],
+      wiring: { links: [{ a: 'esp:GPIO5', b: 'led:A' }, { a: 'esp:GPIO8', b: 'env:SDA' }] },
+    });
+    await userEvent.click(screen.getByText(/Pins and examples of led-module/));
+    await userEvent.type(screen.getByLabelText(/Save as/), 'bench-env');
+    const sda = screen.getByLabelText(/sda \(env\)/);
+    await userEvent.clear(sda);
+    await userEvent.type(sda, '10');
+    await userEvent.click(screen.getByRole('button', { name: 'Save as a new body' }));
+    await refuses(/esp:GPIO8.*not declared by a resource/);
   });
 });
