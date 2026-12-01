@@ -1,0 +1,176 @@
+// A body's screen is named by `display.anims`. `pet` and `tarot` are the
+// built-in frames; any other name is a plugin's own `frames/` directory, in the
+// same manifest-plus-JPEG form the pet uses. These tests are the two halves of
+// that promise: the loader records where the directory is, and
+// `framesForBody` turns a body into the frames its screen draws.
+
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { loadPlugins } from '../../server/plugin-bodies.js';
+import { framesForBody } from '../../server/screen/source.js';
+import { TEMPLATES, bodyById, registerPlugins, resolveBody } from '../../core/bodies.js';
+import { manifest } from '../fixtures/plugin.js';
+
+/**
+ * A plugin body that shows its own frames: the voice-only fixture with the
+ * screen it needs and an `anims` name no built-in answers to.
+ * @param {string} id
+ * @param {string} [anims]
+ * @returns {Record<string, unknown>}
+ */
+function screenManifest(id, anims = id) {
+  return manifest(id, {
+    capabilities: ['hear', 'speak', 'show'],
+    channels: ['audio-in', 'audio-out', 'screen'],
+    display: { anims },
+  });
+}
+
+/**
+ * A frames directory in the pet's on-disk form: a manifest with one size and
+ * one animation, and the JPEGs it names. The bytes need not be a real image —
+ * the loader only copies them, and the screen picks by size.
+ * @param {string} dir
+ * @param {number} [frames]
+ * @returns {string}
+ */
+function writeFrames(dir, frames = 2) {
+  mkdirSync(join(dir, '320x240', 'idle'), { recursive: true });
+  for (let i = 0; i < frames; i++) {
+    writeFileSync(join(dir, '320x240', 'idle', `${String(i).padStart(3, '0')}.jpg`), `frame-${i}`);
+  }
+  writeFileSync(join(dir, 'manifest.json'), JSON.stringify({
+    sizes: ['320x240'],
+    anims: { idle: { fps: 8, loop: true, frames } },
+  }));
+  return dir;
+}
+
+/**
+ * One plugin directory with one body, optionally with a `frames/` beside it.
+ * @param {{ id: string, anims?: string, frames?: 'ok' | 'empty' | 'none' }} spec
+ * @param {import('node:test').TestContext} t
+ * @returns {string} the plugins root
+ */
+function tempPlugin(spec, t) {
+  const root = mkdtempSync(join(tmpdir(), 'frames-source-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const dir = join(root, spec.id);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'body.json'), JSON.stringify(screenManifest(spec.id, spec.anims)));
+  if (spec.frames === 'ok') writeFrames(join(dir, 'frames'));
+  if (spec.frames === 'empty') {
+    mkdirSync(join(dir, 'frames'));
+    writeFileSync(join(dir, 'frames', 'manifest.json'), JSON.stringify({ sizes: ['320x240'], anims: {} }));
+  }
+  return root;
+}
+
+test('a plugin showing its own anims records the frames directory beside it', (t) => {
+  const root = tempPlugin({ id: 'my-dog', frames: 'ok' }, t);
+  const { bodies, problems } = loadPlugins(root);
+  assert.deepEqual(problems, []);
+  assert.equal(bodies['my-dog'].framesDir, join(root, 'my-dog', 'frames'));
+});
+
+test('pet and tarot name built-in frames, so no directory is recorded', (t) => {
+  for (const anims of ['pet', 'tarot']) {
+    const root = tempPlugin({ id: `shows-${anims}`, anims, frames: 'ok' }, t);
+    const { bodies, problems } = loadPlugins(root);
+    assert.deepEqual(problems, []);
+    assert.equal(bodies[`shows-${anims}`].framesDir, undefined);
+  }
+});
+
+test('a custom anims name with no frames directory leaves framesDir undefined', (t) => {
+  const root = tempPlugin({ id: 'no-frames', frames: 'none' }, t);
+  const { bodies, problems } = loadPlugins(root);
+  assert.deepEqual(problems, []);
+  assert.equal(bodies['no-frames'].framesDir, undefined);
+});
+
+test('resolveBody carries the frames directory from the plugin base', (t) => {
+  const root = tempPlugin({ id: 'my-dog', frames: 'ok' }, t);
+  registerPlugins(loadPlugins(root).bodies);
+  t.after(() => registerPlugins({}));
+  assert.equal(bodyById('my-dog')?.framesDir, join(root, 'my-dog', 'frames'));
+  // A character that follows the plugin gets the same directory, and the copy
+  // is its own: editing it cannot change the registry's body.
+  const resolved = resolveBody('char-dog', { template: 'my-dog' });
+  assert.equal(resolved.framesDir, join(root, 'my-dog', 'frames'));
+  resolved.framesDir = '/elsewhere';
+  assert.equal(bodyById('my-dog')?.framesDir, join(root, 'my-dog', 'frames'));
+});
+
+test('framesForBody answers pet and tarot with the built-in frames', () => {
+  /** @type {import('../../server/pet/frames.js').PetFrames} */
+  const pet = new Map([['rest-lie', { fps: 8, loop: true, count: 1, bySize: new Map() }]]);
+  const tarot = /** @type {import('../../server/tarot/frames.js').TarotFrames} */ ({
+    sizes: [], fps: 0, shuffleCount: 0,
+    back: () => undefined, backNarrow: () => undefined, shuffle: () => [], card: () => undefined,
+  });
+  const builtin = { pet, tarot };
+  assert.deepEqual(framesForBody(TEMPLATES.pet, { builtin }), { kind: 'pet', frames: pet });
+  assert.deepEqual(framesForBody(TEMPLATES.tarot, { builtin }), { kind: 'tarot', frames: tarot });
+  // A built-in the caller did not load has no frames to hand back.
+  assert.equal(framesForBody(TEMPLATES.pet, { builtin: {} }), null);
+});
+
+test('framesForBody loads a custom body from its framesDir', (t) => {
+  const framesDir = writeFrames(join(mkdtempSync(join(tmpdir(), 'frames-source-')), 'frames'));
+  t.after(() => rmSync(join(framesDir, '..'), { recursive: true, force: true }));
+  const body = { ...TEMPLATES.pet, id: 'my-dog', display: { anims: 'my-dog' }, framesDir };
+  const got = framesForBody(body, { log: () => {} });
+  assert.equal(got?.kind, 'custom');
+  const idle = /** @type {import('../../server/pet/frames.js').PetFrames} */ (got?.frames).get('idle');
+  assert.equal(idle?.fps, 8);
+  assert.equal(idle?.count, 2);
+  assert.deepEqual(idle?.bySize.get('320x240')?.map(String), ['frame-0', 'frame-1']);
+});
+
+test('framesForBody caches by directory: a second ask reads nothing', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'frames-source-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const framesDir = writeFrames(join(root, 'frames'));
+  const body = { ...TEMPLATES.pet, id: 'my-dog', display: { anims: 'my-dog' }, framesDir };
+  const cache = new Map();
+  const first = framesForBody(body, { cache, log: () => {} });
+  assert.ok(/** @type {import('../../server/pet/frames.js').PetFrames} */ (first?.frames).size);
+  // Removing the files proves the second answer came from the cache.
+  rmSync(framesDir, { recursive: true, force: true });
+  const second = framesForBody(body, { cache, log: () => { throw new Error('read the disk again'); } });
+  assert.equal(second?.frames, first?.frames);
+});
+
+test('framesForBody answers null when the body names no source', () => {
+  assert.equal(framesForBody(TEMPLATES.none), null);
+  assert.equal(framesForBody({ ...TEMPLATES.pet, display: undefined }), null);
+  assert.equal(framesForBody({ ...TEMPLATES.pet, display: { caption: { lines: 1, maxChars: 20 } } }), null);
+  // A custom name with no directory to read is the same silence.
+  assert.equal(framesForBody({ ...TEMPLATES.pet, display: { anims: 'my-dog' } }), null);
+});
+
+test('an empty manifest is null and one line, and the cache keeps it quiet', (t) => {
+  const root = tempPlugin({ id: 'empty-dog', frames: 'empty' }, t);
+  const body = loadPlugins(root).bodies['empty-dog'];
+  assert.ok(body.framesDir);
+  /** @type {string[]} */ const logged = [];
+  const cache = new Map();
+  assert.equal(framesForBody(body, { cache, log: (line) => logged.push(line) }), null);
+  assert.equal(logged.length, 1);
+  assert.equal(framesForBody(body, { cache, log: (line) => logged.push(line) }), null);
+  assert.equal(logged.length, 1, 'the second ask is answered from the cache');
+});
+
+test('a missing frames directory is null with one line, not a throw', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'frames-source-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const body = { ...TEMPLATES.pet, id: 'gone', display: { anims: 'gone' }, framesDir: join(root, 'gone', 'frames') };
+  /** @type {string[]} */ const logged = [];
+  assert.equal(framesForBody(body, { log: (line) => logged.push(line) }), null);
+  assert.equal(logged.length, 1);
+  assert.match(logged[0], /frames/);
+});
