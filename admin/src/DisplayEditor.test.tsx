@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { BodyTab } from './BodyTab';
 import { bodyProblem, resolveBody } from '../../core/bodies.js';
@@ -57,6 +57,14 @@ afterEach(() => {
 });
 
 describe('Display editor', () => {
+  /** The source line read as one sentence. The id sits in a nested <code>, so
+   * this normalises the whole paragraph rather than matching a substring that
+   * would pass even when the label and the id disagree. */
+  const expectSource = (id: string) => {
+    const line = screen.getByText(/^Animation source:$/).closest('p');
+    expect(line?.textContent?.replace(/\s+/g, ' ').trim()).toBe(`Animation source: ${id}`);
+  };
+
   it('turning the caption on writes the override and keeps the animation', async () => {
     stubBrain();
     const update = vi.fn();
@@ -265,7 +273,7 @@ describe('Display editor', () => {
     stubBrain();
     for (const id of ['pet', 'tarot'] as const) {
       const view = render(<BodyTab detail={detail(id)} update={vi.fn()} />);
-      expect(screen.getByText(/animation source/i)).toHaveTextContent(id);
+      expectSource(id);
       expect(screen.queryByText(/frames\//i)).toBeNull();
       view.unmount();
     }
@@ -279,19 +287,36 @@ describe('Display editor', () => {
     const d = detail('pet');
     d.config.body.display = { anims: 'my-dog' };
     render(<BodyTab detail={d} update={vi.fn()} />);
-    expect(screen.getByText(/animation source/i)).toHaveTextContent('my-dog');
+    expectSource('my-dog');
     expect(screen.getByText(/frames\//i)).toHaveTextContent(/manifest\.json/i);
   });
 
   it('offers no control that uploads frames', () => {
     // The frames are files the body owns, not something this page writes: a
-    // file picker here would be a button that cannot do what it says.
+    // file picker here would be a button that cannot do what it says. The
+    // section still has its one Preview button and nothing else.
     stubBrain();
     const d = detail('pet');
     d.config.body.display = { anims: 'my-dog' };
     render(<BodyTab detail={d} update={vi.fn()} />);
-    expect(document.querySelector('input[type="file"]')).toBeNull();
-    expect(screen.queryByRole('button', { name: /upload|choose file|frames/i })).toBeNull();
+    const section = screen.getByRole('heading', { name: /^display$/i }).closest('section');
+    if (!section) throw new Error('the display section is not there');
+    expect(section.querySelector('input[type="file"]')).toBeNull();
+    const buttons = within(section).getAllByRole('button');
+    expect(buttons).toHaveLength(1);
+    expect(buttons[0]).toHaveTextContent(/^preview$/i);
+  });
+
+  it('shows no source line when the body names no animation', () => {
+    // `display: null` is the removal sentinel, so the effective body has no
+    // `anims` to name: an "Animation source: undefined" line would be worse
+    // than no line.
+    stubBrain();
+    const d = detail('pet');
+    d.config.body.display = null;
+    render(<BodyTab detail={d} update={vi.fn()} />);
+    expect(screen.queryByText(/^Animation source:$/)).toBeNull();
+    expect(screen.getByRole('checkbox', { name: /caption/i })).toBeInTheDocument();
   });
 
   it('shows a hint and no controls on a body with no screen', () => {

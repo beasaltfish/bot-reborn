@@ -196,14 +196,15 @@ between them (`lie-sit`, `sit-lie`, `lie-stand`, `stand-lie`, `sit-stand`,
 them or fewer. An animation is used only if every frame exists at every size the
 manifest lists — a half animation would stutter, so it is left out with one log
 line. The `<w>x<h>` directory must be one of the panel sizes in `sizes`, and the
-file names are `000.jpg`, `001.jpg`, … up to the count.
+file names are `000.jpg`, `001.jpg`, … up to `count - 1`.
 
 The name in `display.anims` is informational: it does not have to match the body
 id, the directory, or a filename. No custom `frames/` ships in this repository —
-the built-in `pet` frames and tarot cards are the only art committed — and the
-admin shows the effective source alongside where these files go, with no upload
-control. If the directory or its manifest is missing, the body still connects
-and answers, the screen stays blank, and the brain logs one line saying why.
+the built-in `pet` frames and tarot cards are the only display art committed —
+and the admin shows the effective source alongside where these files go, with no
+upload control. If the directory or its manifest is missing, the body still
+connects and answers, the screen stays blank, and the brain logs one line saying
+why.
 
 ### The nine ops
 

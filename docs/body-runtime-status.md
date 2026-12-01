@@ -29,8 +29,9 @@ rebuild the context from the diff.
   a board is not written yet.
 - Stage 4a's custom display source is done: a body whose `display.anims` is not
   `pet`/`tarot` draws the frames in `frames/` beside its `body.json`, loaded
-  with the pet manifest format (`server/screen/source.js`; `framesForBody` in
-  `server/brain-server.js`). The directory is anchored to the plugin's own
+  with the pet manifest format (`framesForBody` is defined in
+  `server/screen/source.js` and called from `server/brain-server.js`). The
+  directory is anchored to the plugin's own
   folder, cached per directory; a missing set logs one line and leaves the
   screen blank without falling back to the built-in dog. The admin's Display
   section shows the effective source read-only.
