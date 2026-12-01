@@ -34,6 +34,21 @@ test('a write hands the register and the bytes after it to the device', () => {
   assert.deepEqual(env.writes, [{ reg: 0x24, bytes: [0xe7] }]);
 });
 
+test('two buses at one address are different devices', () => {
+  const first = device({ 0x10: 0x11 });
+  const second = device({ 0x10: 0x22 });
+  const bus = createBus({
+    devices: [
+      { sda: 8, scl: 9, address: 0x76, device: first },
+      { sda: 10, scl: 11, address: 0x76, device: second },
+    ],
+  });
+  assert.deepEqual(bus.i2cRead({ sda: 8, scl: 9, address: 0x76 }, 0x10, 1), [0x11]);
+  assert.deepEqual(bus.i2cRead({ sda: 10, scl: 11, address: 0x76 }, 0x10, 1), [0x22]);
+  // An endpoint no device declares is still a refusal.
+  assert.throws(() => bus.i2cRead({ sda: 12, scl: 13, address: 0x76 }, 0, 1), /unavailable/);
+});
+
 test('an address with no device refuses, it does not answer zeros', () => {
   const bus = createBus({ devices: { 0x76: device() } });
   assert.throws(() => bus.i2cRead(0x77, 0, 1), /unavailable/);

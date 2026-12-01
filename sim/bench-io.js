@@ -17,7 +17,7 @@
 // as loudly.
 
 /** @typedef {{ op: string, args?: Record<string, unknown>, safe?: number, timeoutMs?: number }} IoOp */
-/** @typedef {{ name: string, kind?: string, address?: number, gpio?: number }} Resource */
+/** @typedef {{ name: string, kind?: string, address?: number, sda?: number, scl?: number, gpio?: number, direction?: string, safe?: number }} Resource */
 
 /**
  * @typedef {{
@@ -28,8 +28,8 @@
  *   sampleDevice?: (device: string) => unknown,
  *   measureDevice?: (device: string) => void,
  *   writeDevice?: (device: string, payload: Record<string, unknown>) => void,
- *   i2cRead?: (address: number, reg: number, n: number) => number[],
- *   i2cWrite?: (address: number, bytes: number[]) => void,
+ *   i2cRead?: (resource: Resource, reg: number, n: number) => number[],
+ *   i2cWrite?: (resource: Resource, bytes: number[]) => void,
  *   adcRead?: (gpio: number) => number,
  * }} BenchIoHooks
  */
@@ -60,14 +60,47 @@ function resourceNamed(hooks, name) {
 }
 
 /**
- * One i2c op's target, as the address its resource declares. The address is
- * the resource's, never the op's: an `address` on the op is ignored here
- * (`core/io-program.js` refuses such an op at the loader; this is the last
+ * The table's gpio resource for a pin number, or undefined when the bench has
+ * no table (the local behavior path reads raw pins). A table, even an empty
+ * one, is the bridge's permission slip: a pin it does not declare is refused
+ * before the pin moves.
+ * @param {BenchIoHooks} hooks @param {number} pin @param {boolean} write
+ * @returns {Resource | undefined}
+ */
+function pinResource(hooks, pin, write) {
+  const table = hooks.resources;
+  if (!table) return undefined;
+  const entries = table instanceof Map ? table.values() : Object.values(table);
+  for (const resource of entries) {
+    if (!resource || resource.kind !== 'gpio' || resource.gpio !== pin) continue;
+    if (write && resource.direction !== 'output') {
+      throw new Error(`unavailable: pin ${pin} is not a gpio output`);
+    }
+    if (!write && resource.direction !== 'input') {
+      throw new Error(`unavailable: pin ${pin} is not a gpio input`);
+    }
+    return resource;
+  }
+  throw new Error(`unavailable: pin ${pin} is not declared`);
+}
+
+/** The same bus endpoint the fixture bus keys its devices by. */
+/** @param {Resource} resource @returns {string} */
+function busKey(resource) {
+  const sda = Number.isInteger(resource.sda) ? String(resource.sda) : '*';
+  const scl = Number.isInteger(resource.scl) ? String(resource.scl) : '*';
+  return `${sda}:${scl}:${String(resource.address)}`;
+}
+
+/**
+ * One i2c op's target, as the resource that declares its bus and address. The
+ * address is the resource's, never the op's: an `address` on the op is ignored
+ * here (`core/io-program.js` refuses such an op at the loader; this is the last
  * line for one sent by hand).
  * @param {BenchIoHooks} hooks @param {unknown} target @param {string} op
- * @returns {number}
+ * @returns {Resource}
  */
-function i2cAddress(hooks, target, op) {
+function i2cResource(hooks, target, op) {
   const resource = resourceNamed(hooks, target);
   if (!resource) throw new Error(`unavailable: ${op} target "${String(target)}" is not declared`);
   if (resource.kind !== 'i2c') {
@@ -76,7 +109,8 @@ function i2cAddress(hooks, target, op) {
   if (!Number.isInteger(resource.address)) {
     throw new Error(`unavailable: resource "${resource.name}" declares no i2c address`);
   }
-  return bounded(/** @type {number} */ (resource.address), `resource "${resource.name}" address`, 0x7f);
+  bounded(/** @type {number} */ (resource.address), `resource "${resource.name}" address`, 0x7f);
+  return resource;
 }
 
 /** @param {unknown} bytes @param {string} what */
@@ -112,8 +146,10 @@ export function createBenchIo(hooks = {}) {
    * on the bus, not on the `i2c.read` op, so a read with none is a read of a
    * device nobody addressed and is refused rather than guessed at. This map
    * lives as long as this bench IO: a plug-in or a reboot builds a new one, so
-   * a stale register never survives into the next body.
-   * @type {Map<number, number>}
+   * a stale register never survives into the next body. It is keyed by the
+   * whole bus endpoint, not the address: 0x76 on one pair of pins is a
+   * different device from 0x76 on another.
+   * @type {Map<string, number>}
    */
   const registers = new Map();
 
@@ -160,11 +196,16 @@ export function createBenchIo(hooks = {}) {
         const pin = integerArg(Number(args.pin), 'pin');
         const level = args.level;
         if (level !== 0 && level !== 1) throw new Error('bad-args: level must be 0 or 1');
+        const declared = pinResource(hooks, pin, true);
+        if (declared && op.safe !== declared.safe) {
+          throw new Error('bad-args: safe does not match the declared output');
+        }
         remember(pin, level, op.safe);
         return level;
       }
       case 'pin.read': {
         const pin = integerArg(Number(op.args?.pin), 'pin');
+        pinResource(hooks, pin, false);
         return bit(readPin(pin));
       }
       case 'device.sample': {
@@ -196,30 +237,30 @@ export function createBenchIo(hooks = {}) {
       }
       case 'i2c.write': {
         const args = op.args ?? {};
-        const at = i2cAddress(hooks, args.target, op.op);
+        const resource = i2cResource(hooks, args.target, op.op);
         const bytes = byteList(args.write, 'write');
         if (!hooks.i2cWrite) throw new Error('unavailable: no i2c bus on this bench');
-        hooks.i2cWrite(at, bytes);
+        hooks.i2cWrite(resource, bytes);
         // The first byte is the register the next read starts from.
-        registers.set(at, bytes[0]);
+        registers.set(busKey(resource), bytes[0]);
         return null;
       }
       case 'i2c.read': {
         const args = op.args ?? {};
-        const at = i2cAddress(hooks, args.target, op.op);
+        const resource = i2cResource(hooks, args.target, op.op);
         const n = args.read;
         if (!Number.isInteger(n) || /** @type {number} */ (n) < 1 || /** @type {number} */ (n) > 64) {
           throw new Error('bad-args: read must be a whole number 1..64');
         }
-        const reg = registers.get(at);
+        const reg = registers.get(busKey(resource));
         if (reg === undefined) {
-          throw new Error(`unavailable: address ${at} has no register to read from`);
+          throw new Error(`unavailable: address ${resource.address} has no register to read from`);
         }
         if (!hooks.i2cRead) throw new Error('unavailable: no i2c bus on this bench');
-        const answer = await hooks.i2cRead(at, reg, /** @type {number} */ (n));
+        const answer = await hooks.i2cRead(resource, reg, /** @type {number} */ (n));
         if (!Array.isArray(answer) || answer.length !== n
           || !answer.every((byte) => Number.isInteger(byte) && byte >= 0 && byte <= 255)) {
-          throw new Error(`unavailable: i2c device at address ${at} did not answer ${n} bytes`);
+          throw new Error(`unavailable: i2c device at address ${resource.address} did not answer ${n} bytes`);
         }
         return answer;
       }

@@ -35,8 +35,8 @@ function bench() {
   const io = createBenchIo({
     pins: {},
     resources,
-    i2cRead: (/** @type {number} */ address, /** @type {number} */ reg, /** @type {number} */ n) => bus.i2cRead(address, reg, n),
-    i2cWrite: (/** @type {number} */ address, /** @type {number[]} */ bytes) => bus.i2cWrite(address, bytes),
+    i2cRead: (/** @type {any} */ resource, /** @type {number} */ reg, /** @type {number} */ n) => bus.i2cRead(resource, reg, n),
+    i2cWrite: (/** @type {any} */ resource, /** @type {number[]} */ bytes) => bus.i2cWrite(resource, bytes),
     adcRead: (/** @type {number} */ gpio) => bus.adcRead(gpio),
   });
   return { io, env, bus };
@@ -109,8 +109,8 @@ test('a Record resource table filled after wiring still resolves a target', asyn
   const io = createBenchIo({
     pins: {},
     resources: configured.table,
-    i2cRead: (address, reg, n) => bus.i2cRead(address, reg, n),
-    i2cWrite: (address, bytes) => bus.i2cWrite(address, bytes),
+    i2cRead: (resource, reg, n) => bus.i2cRead(resource, reg, n),
+    i2cWrite: (resource, bytes) => bus.i2cWrite(resource, bytes),
   });
   // Nothing declared yet: the op has no resource to resolve.
   await assert.rejects(io.run({ op: 'i2c.write', args: { target: 'env', write: [0x00] } }), /unavailable/);
@@ -120,6 +120,19 @@ test('a Record resource table filled after wiring still resolves a target', asyn
   assert.deepEqual(await io.run({ op: 'i2c.read', args: { target: 'env', read: 1 } }), [0x10]);
 });
 
+test('a configure table cannot be polluted through a resource name', () => {
+  const configured = createConfiguredResources();
+  configured.set([
+    { name: '__proto__', kind: 'gpio', gpio: 1 },
+    { name: 'constructor', kind: 'gpio', gpio: 2 },
+    { name: 'ok', kind: 'gpio', gpio: 3 },
+  ]);
+  assert.equal(Object.hasOwn(configured.table, '__proto__'), false);
+  assert.equal(Object.hasOwn(configured.table, 'constructor'), false);
+  assert.equal(configured.table.ok.gpio, 3);
+  assert.equal(/** @type {any} */ ({}).gpio, undefined, 'the prototype was untouched');
+});
+
 test('an adc answer that is not millivolts is refused', async () => {
   const io = createBenchIo({
     pins: {},
@@ -127,6 +140,48 @@ test('an adc answer that is not millivolts is refused', async () => {
     adcRead: () => -1,
   });
   await assert.rejects(io.run({ op: 'adc.read', args: { target: 'light' } }), /unavailable/);
+});
+
+test('a declared gpio pin obeys its direction and safe value', async () => {
+  /** @type {Record<number, number>} */
+  const pins = { 4: 0, 5: 0 };
+  const io = createBenchIo({
+    pins,
+    resources: new Map([
+      ['button', { name: 'button', kind: 'gpio', gpio: 4, direction: 'input' }],
+      ['led', { name: 'led', kind: 'gpio', gpio: 5, direction: 'output', safe: 0 }],
+    ]),
+  });
+  // A declared input reads; a declared output writes with its own safe.
+  assert.equal(await io.run({ op: 'pin.read', args: { pin: 4 } }), 0);
+  await io.run({ op: 'pin.write', args: { pin: 5, level: 1 }, safe: 0 });
+  assert.equal(io.level(5), 1);
+
+  // Wrong direction is refused before the pin moves.
+  await assert.rejects(io.run({ op: 'pin.write', args: { pin: 4, level: 1 }, safe: 0 }),
+    /pin 4 is not a gpio output/);
+  await assert.rejects(io.run({ op: 'pin.read', args: { pin: 5 } }), /pin 5 is not a gpio input/);
+  // A safe that is not the resource's is refused, not trusted from the wire.
+  await assert.rejects(io.run({ op: 'pin.write', args: { pin: 5, level: 0 }, safe: 1 }),
+    /safe does not match the declared output/);
+  assert.equal(io.level(5), 1);
+});
+
+test('a pin no resource declares is refused on the bridge path', async () => {
+  const io = createBenchIo({
+    pins: { 9: 0 },
+    resources: new Map([['led', { name: 'led', kind: 'gpio', gpio: 5, direction: 'output', safe: 0 }]]),
+  });
+  await assert.rejects(io.run({ op: 'pin.write', args: { pin: 9, level: 1 }, safe: 0 }),
+    /pin 9 is not declared/);
+  await assert.rejects(io.run({ op: 'pin.read', args: { pin: 9 } }), /pin 9 is not declared/);
+  assert.equal(io.level(9), 0);
+});
+
+test('without a table, the local bench still reads and writes raw pins', async () => {
+  const io = createBenchIo({ pins: { 5: 0 } });
+  await io.run({ op: 'pin.write', args: { pin: 5, level: 1 }, safe: 0 });
+  assert.equal(await io.run({ op: 'pin.read', args: { pin: 5 } }), 1);
 });
 
 const benchState = emptyBench();

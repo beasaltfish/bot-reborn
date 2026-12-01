@@ -31,7 +31,7 @@ import { faultText, adminLink, keepsFault } from './body.js';
 import { createBoardRuntime, bootMode } from './firmware/runtime.js';
 import { createBodyAudio } from './body.js';
 import { createBenchIo } from './bench-io.js';
-import { createBus } from './bus.js';
+import { createLiveBus } from './live-bus.js';
 import { createConfiguredResources } from './configured-resources.js';
 import { benchBodyById } from './bench-bodies.js';
 import { createBehaviorRuntime } from './behavior-runtime.js';
@@ -1188,10 +1188,10 @@ function writeBenchDevice(device, payload, body = null) {
 function startBenchBehavior(body) {
   stopBenchBehavior();
   const resources = new Map((body.resources ?? []).map((resource) => [resource.name, resource]));
-  // A bench body's i2c and adc resources would resolve against a fixture, not a
-  // sensor. This bench builds its bus empty, so an op that reaches one refuses
-  // by name instead of answering zeros until a fixture is registered.
-  const bus = createBus();
+  // A bench body's i2c and adc resources resolve against the live fixture: a
+  // placed BME280 on the declared pins, and a constant for each adc input. A
+  // resource with no matching part has no device and refuses by name.
+  const bus = createLiveBus({ bench, resources });
   const io = createBenchIo({
     resources,
     writePin: (pin, level) => {
@@ -1358,12 +1358,11 @@ async function plugIn(meta = {}) {
     },
   }) : null;
   // The body on this link declares its resources in `configure`; the bench
-  // resolves an i2c or adc op by that name and asks the fixture. This bus is
-  // built with no fixture yet, so a live read refuses by address or name rather
-  // than answering zeros; `core/protocol.js` accepts the six op shapes, so the
-  // op reaches this bench instead of being dropped at the parser.
+  // resolves an i2c or adc op by that name and asks the fixture. The bus is
+  // rebuilt when the table arrives, so a device is registered only for a
+  // resource the body actually declared and a part the bench actually carries.
   setConfiguredResources([]);
-  const bus = createBus();
+  let bus = createLiveBus({ bench, resources: configuredResources.table });
   benchIo = createBenchIo({
     // The bench's levels are keyed by the ESP32's own pin names (`GPIO5`), the
     // same shape a sketch writes and the LED/electrical models read.
@@ -1387,8 +1386,8 @@ async function plugIn(meta = {}) {
     measureDevice: measureBenchDevice,
     writeDevice: writeBenchDevice,
     resources: configuredResources.table,
-    i2cRead: (address, reg, n) => bus.i2cRead(address, reg, n),
-    i2cWrite: (address, bytes) => bus.i2cWrite(address, bytes),
+    i2cRead: (resource, reg, n) => bus.i2cRead(resource, reg, n),
+    i2cWrite: (resource, bytes) => bus.i2cWrite(resource, bytes),
     adcRead: (gpio) => bus.adcRead(gpio),
   });
   boardRuntime = createBoardRuntime({
@@ -1396,7 +1395,13 @@ async function plugIn(meta = {}) {
     bench,
     outcome,
     ownership: ownershipOf(bench),
-    onConfigure: (msg) => setConfiguredResources(msg.resources),
+    // Install the table before the runtime acks: the body's first op may follow
+    // the ack immediately, and a bench still holding the previous table would
+    // refuse hardware the brain just configured.
+    onConfigure: (msg) => {
+      setConfiguredResources(msg.resources);
+      bus = createLiveBus({ bench, resources: msg.resources });
+    },
     initDevices: (ids) => {
       const engineering = evaluateBench(bench, { firmware, ownership: ownershipOf(bench), stimuli: simulationStimuli(), initializing: true }).engineering;
       /** @type {Record<string, 'active'|'init-failed'>} */

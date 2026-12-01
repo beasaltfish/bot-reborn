@@ -47,30 +47,72 @@ function addressArg(value, what) {
 }
 
 /**
+ * A bus endpoint as an op resolved it: the two pins and the address. An
+ * address alone is accepted for an older fixture, and matches any pin pair.
+ * @typedef {{ sda?: number, scl?: number, address?: number }} BusPoint
+ */
+
+/** @param {unknown} value @returns {BusPoint} */
+function pointOf(value) {
+  if (typeof value === 'number') return { address: addressArg(value, 'address') };
+  if (typeof value === 'object' && value !== null) {
+    const { sda, scl, address } = /** @type {Record<string, unknown>} */ (value);
+    return {
+      sda: Number.isInteger(sda) ? /** @type {number} */ (sda) : undefined,
+      scl: Number.isInteger(scl) ? /** @type {number} */ (scl) : undefined,
+      address: addressArg(address, 'address'),
+    };
+  }
+  throw new Error('bad-args: address must be a 7-bit address');
+}
+
+/** @param {BusPoint} point @returns {string} */
+function pointKey(point) {
+  return `${point.sda ?? '*'}:${point.scl ?? '*'}:${point.address}`;
+}
+
+/**
  * @param {{
- *   devices?: Record<number, I2cDevice>,
+ *   devices?: Record<string, I2cDevice> | Array<{ sda?: number, scl?: number,
+ *     address: number, device: I2cDevice }>,
  *   adc?: Record<string, number>,
- * }} [o] `devices` is keyed by i2c address; `adc` by resource name or gpio,
- *   whichever the caller has, and both are tried.
+ * }} [o] `devices` is keyed by `sda:scl:address` (an address alone is a
+ *   wildcard for an older fixture), or given as a list of endpoints. `adc` is
+ *   keyed by resource name or gpio, whichever the caller has.
  */
 export function createBus({ devices = {}, adc = {} } = {}) {
   /** @type {Map<string, I2cDevice>} */
   const bus = new Map();
-  for (const [key, device] of Object.entries(devices)) bus.set(String(Number(key)), device);
+  if (Array.isArray(devices)) {
+    for (const entry of devices) {
+      if (!entry || typeof entry !== 'object') continue;
+      const device = entry.device ?? entry;
+      bus.set(pointKey({ sda: entry.sda, scl: entry.scl, address: entry.address }), device);
+    }
+  } else {
+    for (const [key, device] of Object.entries(devices)) {
+      const parts = String(key).split(':');
+      if (parts.length === 3) {
+        bus.set(`${parts[0]}:${parts[1]}:${addressArg(Number(parts[2]), 'address')}`, device);
+      } else {
+        bus.set(`*:*:${addressArg(Number(key), 'address')}`, device);
+      }
+    }
+  }
   const inputs = new Map(Object.entries(adc));
 
   /** @param {unknown} at @returns {I2cDevice} */
   function deviceAt(at) {
-    const at7 = addressArg(at, 'address');
-    const device = bus.get(String(at7));
-    if (!device) throw new Error(`unavailable: no i2c device at address ${at7}`);
+    const point = pointOf(at);
+    const device = bus.get(pointKey(point)) ?? bus.get(`*:*:${point.address}`);
+    if (!device) throw new Error(`unavailable: no i2c device at address ${point.address}`);
     return /** @type {I2cDevice} */ (device);
   }
 
   /**
    * Read `n` bytes from `reg`. The answer must be exactly `n` whole bytes: a
    * short or malformed answer is a fault in the fixture, not data to decode.
-   * @param {number} at
+   * @param {number | BusPoint} at
    * @param {number} reg
    * @param {number} n
    * @returns {number[]}
@@ -81,14 +123,14 @@ export function createBus({ devices = {}, adc = {} } = {}) {
     const length = count(n, 'read count');
     const bytes = device.read(register, length);
     if (!Array.isArray(bytes) || bytes.length !== length || !bytes.every(isByte)) {
-      throw new Error(`unavailable: i2c device at address ${addressArg(at, 'address')} did not answer ${length} bytes`);
+      throw new Error(`unavailable: i2c device at address ${pointOf(at).address} did not answer ${length} bytes`);
     }
     return bytes;
   }
 
   /**
    * Write [`reg`, ...bytes] to the device at `at`.
-   * @param {number} at
+   * @param {number | BusPoint} at
    * @param {number[]} bytes
    */
   function i2cWrite(at, bytes) {

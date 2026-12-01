@@ -158,14 +158,22 @@ export function createBoardRuntime(o) {
       onMessage: (/** @type {any} */ msg) => {
         if (msg.type === 'cmd') { void answer(msg); return; }
         // A protocol-3 bridge is told what it owns before its first op, and
-        // the brain refuses `cmd` until it says yes. The simulated body has
-        // nothing to refuse — it carries whatever the bench can answer — so it
-        // acks at once and keeps the table for its IO (addresses and pins).
+        // the brain refuses `cmd` until it says yes. The simulated body keeps
+        // the table for its IO (addresses and pins) before it acks: a bench
+        // that answered yes and then read the old table would refuse hardware
+        // it had just been configured with. A table it cannot install is a
+        // refusal, with the same phrase the brain logs.
         if (msg.type === 'configure') {
-          // The yes goes first: a bench wiring fault must not leave the brain
-          // without the answer it gates every op on.
-          conn?.send({ type: 'configured', ok: true });
-          o.onConfigure?.(msg);
+          try {
+            o.onConfigure?.(msg);
+            conn?.send({ type: 'configured', ok: true });
+          } catch (error) {
+            conn?.send({
+              type: 'configured',
+              ok: false,
+              error: error instanceof Error ? error.message : String(error),
+            });
+          }
           return;
         }
         o.onDevice?.(msg);
