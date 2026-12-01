@@ -132,9 +132,13 @@ export function BodyTab({ detail, update }: { detail: Detail; update(p: Patch): 
    * it sent none, plus whether the install itself worked but this page could not
    * re-read the body. `null` means no failure to show. */
   const [failure, setFailure] = useState<{ text: string; refresh: boolean } | null>(null);
-  /** The module installed and waiting for the person to say yes to its
-   * examples. A dialog the page draws itself, so it can be tested and read. */
-  const [pendingExamples, setPendingExamples] = useState<{ id: string; examples: BodyAction[] } | null>(null);
+  /** The body waiting for the person to say yes to its examples, and which card
+   * asked: a module and a plugin body can be the same id, and the question must
+   * appear once, under the button that was clicked. A dialog the page draws
+   * itself, so it can be tested and read. */
+  const [pendingExamples, setPendingExamples] = useState<{
+    id: string; examples: BodyAction[]; openedBy: 'module' | 'plugin';
+  } | null>(null);
   useEffect(() => {
     let live = true;
     fetch('/api/modules')
@@ -199,6 +203,7 @@ export function BodyTab({ detail, update }: { detail: Detail; update(p: Patch): 
       setPendingExamples({
         id,
         examples: (Array.isArray(answer.examples) ? answer.examples : []) as BodyAction[],
+        openedBy: 'module',
       });
     } catch {
       // The brain is down or the answer was not JSON: the copy says the install
@@ -215,12 +220,15 @@ export function BodyTab({ detail, update }: { detail: Detail; update(p: Patch): 
    * or this page after a reload — must still get an entry. The plugin registry
    * is per page, not per brain: when it lacks the id, re-read `/api/bodies`
    * before asking, or the examples would read as unknown commands.
+   *
+   * A plugin body offers its own examples through the same call: what the step
+   * needs is an id and a list of actions, not a module card.
    */
-  const addExamples = async (module: Module) => {
+  const addExamples = async ({ id, examples }: { id: string; examples: BodyAction[] }, openedBy: 'module' | 'plugin') => {
     setFailure(null);
     setPendingExamples(null);
-    if (!Object.hasOwn(pluginBodies(), module.id)) {
-      setInstalling(module.id);
+    if (!Object.hasOwn(pluginBodies(), id)) {
+      setInstalling(id);
       const entries = await refreshBodies();
       setInstalling(null);
       if (!entries) {
@@ -228,7 +236,7 @@ export function BodyTab({ detail, update }: { detail: Detail; update(p: Patch): 
         return;
       }
     }
-    setPendingExamples({ id: module.id, examples: module.examples });
+    setPendingExamples({ id, examples, openedBy });
   };
 
   /**
@@ -353,7 +361,7 @@ export function BodyTab({ detail, update }: { detail: Detail; update(p: Patch): 
                 <>
                   <span className="badge ok">{t('installed')}</span>
                   <div className="toggle">
-                    <button type="button" disabled={installing !== null} onClick={() => addExamples(m)}>
+                    <button type="button" disabled={installing !== null} onClick={() => addExamples(m, 'module')}>
                       {t('addExamples')}
                     </button>
                     <button
@@ -370,7 +378,7 @@ export function BodyTab({ detail, update }: { detail: Detail; update(p: Patch): 
                   {t('addToCharacter')}
                 </button>
               )}
-              {pendingExamples?.id === m.id && (
+              {pendingExamples?.id === m.id && pendingExamples.openedBy === 'module' && (
                 <div className="toggle">
                   <button type="button" onClick={() => adopt(m.id, pendingExamples.examples)}>
                     {t('confirmExamples').replace('{n}', String(pendingExamples.examples.length))}
@@ -448,6 +456,33 @@ export function BodyTab({ detail, update }: { detail: Detail; update(p: Patch): 
                 {pb.capabilities.map((c) => t(CAP[c])).join(' · ')}
                 {p.commands.length > 0 && <> · {t('pluginCommands')}: {p.commands.map((c) => c.name).join(' · ')}</>}
               </span>
+              {/* The card is a radio's label. Adopting the plugin's examples is
+                  a per-character step like a module's, and must not also pick
+                  the body: the click is stopped before the label forwards it. */}
+              {p.examples.length > 0 && (
+                <span className="toggle">
+                  <button
+                    type="button" disabled={installing !== null}
+                    onClick={(event) => {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      addExamples({ id: p.id, examples: p.examples }, 'plugin');
+                    }}
+                  >
+                    {t('addExamples')}
+                  </button>
+                </span>
+              )}
+              {pendingExamples?.id === p.id && pendingExamples.openedBy === 'plugin' && (
+                <span className="toggle">
+                  <button type="button" onClick={() => adopt(p.id, pendingExamples.examples)}>
+                    {t('confirmExamples').replace('{n}', String(pendingExamples.examples.length))}
+                  </button>
+                  <button type="button" className="secondary" onClick={() => adopt(p.id, [])}>
+                    {t('cancel')}
+                  </button>
+                </span>
+              )}
             </label>
           );
         })}

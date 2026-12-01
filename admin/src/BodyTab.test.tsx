@@ -456,6 +456,49 @@ describe('BodyTab', () => {
     expect(update).toHaveBeenCalledWith({ config: { body: { id: 'my-servo', template: 'my-servo' } } });
   });
 
+  /** A plugin that brings example actions, as `/api/bodies` sends it. */
+  const servoExamples = () => [{
+    name: 'point_at', label: { en: 'Point', zh: '指' }, say: 'Point at something.', run: [{ command: 'point' }],
+  }];
+
+  it('offers a plugin body\'s examples without picking that body', async () => {
+    fetchMock({ '/api/bodies': [{ ...SERVO, examples: servoExamples() }] });
+    const update = vi.fn();
+    renderTab(detail(), update);
+    const radio = await screen.findByRole('radio', { name: /servo/i });
+    const card = within(radio.closest('label') as HTMLElement);
+    const button = card.getByRole('button', { name: /add its examples/i });
+    await userEvent.click(button);
+    // The card is a radio's label: a click on the button must not switch the
+    // body, and the examples are still a question, not a write.
+    expect(radio).not.toBeChecked();
+    expect(screen.getByRole('radio', { name: /pet on a screen/i })).toBeChecked();
+    expect(update).not.toHaveBeenCalled();
+    expect(card.getByRole('button', { name: /add 1 example action/i })).toBeVisible();
+  });
+
+  it('adopts the plugin examples the person confirmed', async () => {
+    fetchMock({ '/api/bodies': [{ ...SERVO, examples: servoExamples() }] });
+    const update = vi.fn();
+    renderTab(detail(), update);
+    const radio = await screen.findByRole('radio', { name: /servo/i });
+    const card = within(radio.closest('label') as HTMLElement);
+    await userEvent.click(card.getByRole('button', { name: /add its examples/i }));
+    await userEvent.click(card.getByRole('button', { name: /add 1 example action/i }));
+    const patch = update.mock.calls[0][0] as Patch;
+    expect(patch.config?.body?.template).toBe('my-servo');
+    expect(patch.config?.body?.tools?.map((action) => action.name)).toEqual(['point_at']);
+  });
+
+  it('offers no examples button for a plugin that brings none', async () => {
+    fetchMock({ '/api/bodies': [SERVO, { ...SERVO, id: 'empty-plugin', label: { en: 'Empty', zh: '空' }, examples: [] }] });
+    renderTab(detail());
+    const plain = await screen.findByRole('radio', { name: /servo/i });
+    expect(within(plain.closest('label') as HTMLElement).queryByRole('button', { name: /add its examples/i })).toBeNull();
+    const empty = screen.getByRole('radio', { name: /empty/i });
+    expect(within(empty.closest('label') as HTMLElement).queryByRole('button', { name: /add its examples/i })).toBeNull();
+  });
+
   it('marks the plugin body checked when the config already follows it', async () => {
     fetchMock({ '/api/bodies': [SERVO] });
     renderTab(servoDetail());
