@@ -7,7 +7,8 @@ import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { TEMPLATES, registerPlugins } from '../../core/bodies.js';
-import { BodyManifestEditor } from './BodyManifestEditor';
+import { PARTS } from '../../sim/parts.js';
+import { BodyManifestEditor, PART_OF } from './BodyManifestEditor';
 
 const wired = () => ({
   ...structuredClone(TEMPLATES.none),
@@ -131,6 +132,14 @@ describe('BodyManifestEditor', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Save as a new body' }));
     expect(await screen.findByText(/Give the new body a name/)).toBeInTheDocument();
     expect(globalThis.fetch).not.toHaveBeenCalled();
+  });
+});
+
+describe('the need-to-part table', () => {
+  it('names only parts the simulator knows', () => {
+    for (const [need, part] of Object.entries(PART_OF)) {
+      expect(PARTS, `${need} -> ${part}`).toHaveProperty(part);
+    }
   });
 });
 

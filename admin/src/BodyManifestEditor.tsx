@@ -65,9 +65,11 @@ function carried(manifest: Record<string, any>): Record<string, any> {
 /**
  * The catalogue part each need stands for. A template names its gear in the
  * shopping list's words; a manifest's `parts` are the simulator's ids, so the
- * two vocabularies meet here and nowhere else.
+ * two vocabularies meet here and nowhere else. `ftdi` and `phone` have no
+ * bench part and are left out on purpose. One need is one part: this is a
+ * summary of what the body needs, not the exact bill a recipe build seats.
  */
-const PART_OF: Record<string, string> = {
+export const PART_OF: Record<string, string> = {
   board: 'esp32',
   mic: 'inmp441',
   amp: 'max98357a',
