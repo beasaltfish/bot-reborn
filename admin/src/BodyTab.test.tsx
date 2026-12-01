@@ -120,7 +120,7 @@ const LED_BODY = {
  * with the call log, so the order the page asks in can be checked. The board
  * does not exist before the install, as in a brain that just started.
  */
-const moduleFetch = ({ installError, refreshFails = false, examples, rows, initiallyInstalled = false }: {
+const moduleFetch = ({ installError, refreshFails = false, examples, rows, initiallyInstalled = false, bodyExamples }: {
   installError?: string;
   /** The install wrote the body, but `/api/bodies` cannot be read back. */
   refreshFails?: boolean;
@@ -130,6 +130,8 @@ const moduleFetch = ({ installError, refreshFails = false, examples, rows, initi
   rows?: unknown[];
   /** A brain where the body was installed before this page was opened. */
   initiallyInstalled?: boolean;
+  /** Examples on the `/api/bodies` row, for a body that is also a plugin. */
+  bodyExamples?: BodyAction[];
 } = {}) => {
   const calls: string[] = [];
   let installed = initiallyInstalled;
@@ -146,7 +148,7 @@ const moduleFetch = ({ installError, refreshFails = false, examples, rows, initi
     }
     if (path === '/api/bodies') {
       if (!installed) return answer(true, []);
-      return refreshFails ? answer(false, {}) : answer(true, [LED_BODY]);
+      return refreshFails ? answer(false, {}) : answer(true, [{ ...LED_BODY, ...(bodyExamples ? { examples: bodyExamples } : {}) }]);
     }
     return answer(false, {});
   }));
@@ -166,7 +168,7 @@ describe('BodyTab', () => {
     expect(screen.getAllByRole('radio')).toHaveLength(4);
     const pet = screen.getByRole('radio', { name: /pet on a screen/i });
     expect(pet).toBeChecked();
-    const card = within(pet.closest('label') as HTMLElement);
+    const card = within(pet.closest('.body-card') as HTMLElement);
     expect(card.getByText(/hears you · speaks · shows/)).toBeVisible();
   });
 
@@ -205,7 +207,7 @@ describe('BodyTab', () => {
     renderTab(detail('none'));
     const voice = screen.getByRole('radio', { name: /voice only/i });
     expect(voice).toBeChecked();
-    const card = within(voice.closest('label') as HTMLElement);
+    const card = within(voice.closest('.body-card') as HTMLElement);
     expect(card.getByText(/ESP32-S3 board · microphone · speaker amp/)).toBeVisible();
   });
 
@@ -340,7 +342,7 @@ describe('BodyTab', () => {
     expect(await screen.findByText('Servo')).toBeVisible();
     expect(screen.getAllByRole('radio')).toHaveLength(5);
     const radio = screen.getByRole('radio', { name: /servo/i });
-    const card = within(radio.closest('label') as HTMLElement);
+    const card = within(radio.closest('.body-card') as HTMLElement);
     // A manifest that names no hardware is the voice-only shape, shown as the
     // abilities it gives rather than as a category.
     expect(card.getByText(/hears you · speaks/i)).toBeVisible();
@@ -365,7 +367,7 @@ describe('BodyTab', () => {
     fetchMock({ '/api/bodies': [screenPlugin] });
     renderTab(detail());
     const radio = await screen.findByRole('radio', { name: /screen plugin/i });
-    const card = within(radio.closest('label') as HTMLElement);
+    const card = within(radio.closest('.body-card') as HTMLElement);
     expect(card.getByText(/hears you · speaks · shows/)).toBeVisible();
     expect(card.queryByText(/voice only/i)).toBeNull();
     expect(card.getByText(/ESP32-S3 board · SPI colour screen/)).toBeVisible();
@@ -444,7 +446,7 @@ describe('BodyTab', () => {
     fetchMock({ '/api/bodies': [row] });
     renderTab(detail());
     const radio = await screen.findByRole('radio', { name: /bare way/i });
-    const card = within(radio.closest('label') as HTMLElement);
+    const card = within(radio.closest('.body-card') as HTMLElement);
     expect(card.getByText('nothing')).toBeVisible();
   });
 
@@ -465,38 +467,90 @@ describe('BodyTab', () => {
     fetchMock({ '/api/bodies': [{ ...SERVO, examples: servoExamples() }] });
     const update = vi.fn();
     renderTab(detail(), update);
-    const radio = await screen.findByRole('radio', { name: /servo/i });
-    const card = within(radio.closest('label') as HTMLElement);
+    const radio = await screen.findByRole('radio', { name: 'Servo' });
+    const card = within(radio.closest('.body-card') as HTMLElement);
     const button = card.getByRole('button', { name: /add its examples/i });
     await userEvent.click(button);
-    // The card is a radio's label: a click on the button must not switch the
-    // body, and the examples are still a question, not a write.
+    // The card's controls sit beside its label: a click on the button must not
+    // switch the body, and the examples are still a question, not a write.
     expect(radio).not.toBeChecked();
-    expect(screen.getByRole('radio', { name: /pet on a screen/i })).toBeChecked();
+    expect(screen.getByRole('radio', { name: 'Pet on a screen' })).toBeChecked();
     expect(update).not.toHaveBeenCalled();
-    expect(card.getByRole('button', { name: /add 1 example action/i })).toBeVisible();
+    // One example reads as one: the plural table copy would say "actions".
+    expect(card.getByRole('button', { name: 'Add 1 example action' })).toBeVisible();
+  });
+
+  it('does not pick the body when a card\'s control strip is clicked', async () => {
+    fetchMock({ '/api/bodies': [{ ...SERVO, examples: servoExamples() }] });
+    const update = vi.fn();
+    renderTab(detail(), update);
+    const radio = await screen.findByRole('radio', { name: 'Servo' });
+    const card = radio.closest('.body-card') as HTMLElement;
+    // The gap between "Add its examples" and the card edge is not a control;
+    // a near-miss on it must not switch the body.
+    await userEvent.click(card.querySelector('.toggle') as HTMLElement);
+    expect(radio).not.toBeChecked();
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it('names a plugin card\'s radio by the body alone, not by its controls', async () => {
+    fetchMock({ '/api/bodies': [{ ...SERVO, examples: servoExamples() }] });
+    renderTab(detail());
+    // A label wrapping the buttons would name the radio "Servo … Add its
+    // examples": the name is the body, and the card's controls are siblings.
+    const radio = await screen.findByRole('radio', { name: 'Servo' });
+    const card = within(radio.closest('.body-card') as HTMLElement);
+    expect(card.getByRole('button', { name: /add its examples/i })).toBeVisible();
+    expect(radio).not.toHaveAccessibleName(/add its examples/i);
+  });
+
+  it('still picks a plugin body when the text of its card is clicked', async () => {
+    fetchMock({ '/api/bodies': [SERVO] });
+    const update = vi.fn();
+    renderTab(detail('none'), update);
+    const radio = await screen.findByRole('radio', { name: 'Servo' });
+    const card = within(radio.closest('.body-card') as HTMLElement);
+    await userEvent.click(card.getByText('Servo'));
+    expect(update).toHaveBeenCalledWith({ config: { body: { id: 'my-servo', template: 'my-servo' } } });
   });
 
   it('adopts the plugin examples the person confirmed', async () => {
     fetchMock({ '/api/bodies': [{ ...SERVO, examples: servoExamples() }] });
     const update = vi.fn();
     renderTab(detail(), update);
-    const radio = await screen.findByRole('radio', { name: /servo/i });
-    const card = within(radio.closest('label') as HTMLElement);
+    const radio = await screen.findByRole('radio', { name: 'Servo' });
+    const card = within(radio.closest('.body-card') as HTMLElement);
     await userEvent.click(card.getByRole('button', { name: /add its examples/i }));
     await userEvent.click(card.getByRole('button', { name: /add 1 example action/i }));
-    const patch = update.mock.calls[0][0] as Patch;
-    expect(patch.config?.body?.template).toBe('my-servo');
-    expect(patch.config?.body?.tools?.map((action) => action.name)).toEqual(['point_at']);
+    // One write, and it is the adoption: the body follows the plugin.
+    expect(update).toHaveBeenCalledTimes(1);
+    const last = update.mock.calls.at(-1)?.[0] as Patch;
+    expect(last.config?.body?.template).toBe('my-servo');
+    expect(last.config?.body?.tools?.map((action) => action.name)).toEqual(['point_at']);
+  });
+
+  it('drops an unanswered examples question when another body is picked', async () => {
+    fetchMock({ '/api/bodies': [{ ...SERVO, examples: servoExamples() }] });
+    const update = vi.fn();
+    renderTab(detail(), update);
+    const radio = await screen.findByRole('radio', { name: 'Servo' });
+    const card = within(radio.closest('.body-card') as HTMLElement);
+    await userEvent.click(card.getByRole('button', { name: /add its examples/i }));
+    expect(screen.getByRole('button', { name: /add 1 example action/i })).toBeVisible();
+    await userEvent.click(screen.getByRole('radio', { name: 'Voice only' }));
+    // The question belonged to the card that asked; it must not stay open
+    // under a body that was just switched to.
+    expect(screen.queryByRole('button', { name: /add 1 example action/i })).toBeNull();
+    expect(update).toHaveBeenCalledWith({ config: { body: { id: 'none', template: 'none' } } });
   });
 
   it('offers no examples button for a plugin that brings none', async () => {
     fetchMock({ '/api/bodies': [SERVO, { ...SERVO, id: 'empty-plugin', label: { en: 'Empty', zh: '空' }, examples: [] }] });
     renderTab(detail());
     const plain = await screen.findByRole('radio', { name: /servo/i });
-    expect(within(plain.closest('label') as HTMLElement).queryByRole('button', { name: /add its examples/i })).toBeNull();
+    expect(within(plain.closest('.body-card') as HTMLElement).queryByRole('button', { name: /add its examples/i })).toBeNull();
     const empty = screen.getByRole('radio', { name: /empty/i });
-    expect(within(empty.closest('label') as HTMLElement).queryByRole('button', { name: /add its examples/i })).toBeNull();
+    expect(within(empty.closest('.body-card') as HTMLElement).queryByRole('button', { name: /add its examples/i })).toBeNull();
   });
 
   it('marks the plugin body checked when the config already follows it', async () => {
@@ -712,6 +766,25 @@ describe('BodyTab', () => {
     expect(patch.config?.body?.template).toBe('led-module');
     expect(patch.config?.body?.tools?.map((action) => action.name)).toEqual(['light_up', 'light_down']);
   });
+
+  it('asks one question for a body that is both a module and a plugin card', async () => {
+    // The module panel and `/api/bodies` both name `led-module`: one body, two
+    // cards. Whichever card asks, the confirmation is drawn once.
+    moduleFetch({ initiallyInstalled: true, bodyExamples: LED.examples });
+    renderTab(detail());
+    await screen.findByRole('radio', { name: 'LED module' });
+    const buttons = screen.getAllByRole('button', { name: /add its examples/i });
+    expect(buttons).toHaveLength(2);
+
+    await userEvent.click(buttons[0]);
+    expect(screen.getAllByRole('button', { name: /add 2 example actions/i })).toHaveLength(1);
+
+    // And the other card's button moves the question under itself, not beside it.
+    await userEvent.click(buttons[1]);
+    expect(screen.getAllByRole('button', { name: /add 2 example actions/i })).toHaveLength(1);
+    expect(screen.getAllByRole('button', { name: /^cancel$/i })).toHaveLength(1);
+  });
+
 
   it('still offers the examples after a cancel and a reload', async () => {
     moduleFetch();

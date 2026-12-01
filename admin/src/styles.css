@@ -153,9 +153,11 @@ table.criteria td:nth-child(2) input { width: 100%; box-sizing: border-box; }
 .body-card .way { grid-column: 2 / -1; display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; font-size: 12px; }
 .body-card .badge { font-size: 12px; color: var(--muted); }
 .body-card .caps { grid-column: 2 / -1; font-size: 12px; }
-/* A plugin card's example buttons sit under its text, not in its third
-   column: the pair is one question about this character. */
-.body-card .toggle { grid-column: 2 / -1; }
+/* The card's box is not its label: the label only groups what names and picks
+   the body, and its children stay grid items of the card. A card's controls
+   (a plugin's example buttons) are siblings of the label, below its text. */
+.body-card-main { display: contents; }
+.body-card > .toggle { grid-column: 2 / -1; margin-top: 2px; }
 .body-side { display: flex; flex-direction: column; gap: 8px; }
 .body-preview { display: grid; place-items: center; min-height: 160px; padding: 8px; border: 2px solid var(--line); border-radius: 16px; background: var(--panel); }
 .body-diagram { width: 100%; height: auto; max-height: 240px; }

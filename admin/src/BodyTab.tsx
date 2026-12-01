@@ -13,7 +13,7 @@
 // Above them sits the module panel: a module is a body this repository ships,
 // so it is installed and its example actions adopted in one step rather than
 // retyped — see `core/body-switch.js` for the write that step makes.
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type MouseEvent } from 'react';
 import { TEMPLATES, bodyById, bodyProblem, labelOf, pluginBodies, resolveBody } from '../../core/bodies.js';
 import { ActionsEditor } from './ActionsEditor';
 import { BodyDiagram } from './BodyDiagram';
@@ -43,6 +43,18 @@ const NEED: Record<string, Key> = {
 const strings = (value: unknown): string[] => (
   Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === 'string') : []
 );
+
+/** The confirmation, singular when it is one: the table carries the plural. */
+const confirmCopy = (n: number) => (
+  n === 1 ? t('confirmExampleOne') : t('confirmExamples').replace('{n}', String(n))
+);
+
+/** A card's controls sit beside its label; a click on their spacing must not
+ * reach the label and pick the body. */
+const keepCard = (event: MouseEvent<HTMLElement>) => {
+  event.preventDefault();
+  event.stopPropagation();
+};
 
 /** One module as `/api/modules` lists it: enough for a card and the adopt step. */
 interface Module {
@@ -224,7 +236,9 @@ export function BodyTab({ detail, update }: { detail: Detail; update(p: Patch): 
    * A plugin body offers its own examples through the same call: what the step
    * needs is an id and a list of actions, not a module card.
    */
-  const addExamples = async ({ id, examples }: { id: string; examples: BodyAction[] }, openedBy: 'module' | 'plugin') => {
+  const addExamples = async ({
+    id, examples, openedBy,
+  }: { id: string; examples: BodyAction[]; openedBy: 'module' | 'plugin' }) => {
     setFailure(null);
     setPendingExamples(null);
     if (!Object.hasOwn(pluginBodies(), id)) {
@@ -292,6 +306,9 @@ export function BodyTab({ detail, update }: { detail: Detail; update(p: Patch): 
   // body `bodyProblem` refuses. What still fits is kept; what does not is
   // cleared back to inherited, and the sentence says which.
   const pick = (next: string) => {
+    // A question about the previous body's examples does not belong under the
+    // body being picked now: it would adopt actions onto a body never asked for.
+    setPendingExamples(null);
     // A body of one's own keeps its name. Only an id that is itself a template
     // is rewritten: `my-dog` stays `my-dog`, and `template` says what it
     // follows. The chosen template is still written beside a template id.
@@ -361,7 +378,7 @@ export function BodyTab({ detail, update }: { detail: Detail; update(p: Patch): 
                 <>
                   <span className="badge ok">{t('installed')}</span>
                   <div className="toggle">
-                    <button type="button" disabled={installing !== null} onClick={() => addExamples(m, 'module')}>
+                    <button type="button" disabled={installing !== null} onClick={() => addExamples({ id: m.id, examples: m.examples, openedBy: 'module' })}>
                       {t('addExamples')}
                     </button>
                     <button
@@ -381,7 +398,7 @@ export function BodyTab({ detail, update }: { detail: Detail; update(p: Patch): 
               {pendingExamples?.id === m.id && pendingExamples.openedBy === 'module' && (
                 <div className="toggle">
                   <button type="button" onClick={() => adopt(m.id, pendingExamples.examples)}>
-                    {t('confirmExamples').replace('{n}', String(pendingExamples.examples.length))}
+                    {confirmCopy(pendingExamples.examples.length)}
                   </button>
                   <button type="button" className="secondary" onClick={() => adopt(m.id, [])}>
                     {t('cancel')}
@@ -412,23 +429,29 @@ export function BodyTab({ detail, update }: { detail: Detail; update(p: Patch): 
       <div className="body-cards">
         {shown.map((b) => {
           return (
-            <label key={b.id} className="body-card" data-selected={b.id === chosen}>
-              <input
-                type="radio" name="body" value={b.id}
-                checked={b.id === chosen} onChange={() => pick(b.id)}
-              />
-              <strong>{labelOf(b, lang)}</strong>
-              {/* One line per way: the badge is how you get it, the list is
-                  what that way costs you — they are different shopping lists
-                  for the same abilities. */}
-              {b.ways.map((w) => (
-                <span key={w.source} className="way">
-                  <span className="badge">{t(SOURCE[w.source])}</span>
-                  <span>{(w.needs ?? []).length > 0 ? (w.needs ?? []).map((n) => t(NEED[n.part])).join(' · ') : t('bodyNeedsNothing')}</span>
-                </span>
-              ))}
-              <span className="caps">{b.capabilities.map((c) => t(CAP[c])).join(' · ')}</span>
-            </label>
+            <div key={b.id} className="body-card" data-selected={b.id === chosen}>
+              {/* The card's own box is not a label: a card's controls (a
+                  plugin's example buttons) live beside this one, so they are
+                  not part of the radio's accessible name. `display: contents`
+                  keeps the card's grid exactly as it was. */}
+              <label className="body-card-main">
+                <input
+                  type="radio" name="body" value={b.id} aria-label={labelOf(b, lang)}
+                  checked={b.id === chosen} onChange={() => pick(b.id)}
+                />
+                <strong>{labelOf(b, lang)}</strong>
+                {/* One line per way: the badge is how you get it, the list is
+                    what that way costs you — they are different shopping lists
+                    for the same abilities. */}
+                {b.ways.map((w) => (
+                  <span key={w.source} className="way">
+                    <span className="badge">{t(SOURCE[w.source])}</span>
+                    <span>{(w.needs ?? []).length > 0 ? (w.needs ?? []).map((n) => t(NEED[n.part])).join(' · ') : t('bodyNeedsNothing')}</span>
+                  </span>
+                ))}
+                <span className="caps">{b.capabilities.map((c) => t(CAP[c])).join(' · ')}</span>
+              </label>
+            </div>
           );
         })}
         {plugins.map((p) => {
@@ -436,54 +459,53 @@ export function BodyTab({ detail, update }: { detail: Detail; update(p: Patch): 
           // `show` has a screen, and one that declares none hears and speaks
           // like the bare board it was built on.
           const pb = pluginBody(p);
+          const name = lang === 'zh' ? p.label.zh : p.label.en;
           return (
-            <label key={p.id} className="body-card" data-selected={p.id === chosen}>
-              <input
-                type="radio" name="body" value={p.id}
-                checked={p.id === chosen} onChange={() => pick(p.id)}
-              />
-              <strong>{lang === 'zh' ? p.label.zh : p.label.en}</strong>
-              {/* The ways and abilities are the manifest's, not a promise of
-                  firmware: a plugin card also says it is simulator-only. */}
-              {pb.ways.map((w) => (
-                <span key={w.source} className="way">
-                  <span className="badge">{t('sourcePlugin')}</span>
-                  <span>{(w.needs ?? []).length > 0 ? (w.needs ?? []).map((n) => t(NEED[n.part])).join(' · ') : t('bodyNeedsNothing')}</span>
+            <div key={p.id} className="body-card" data-selected={p.id === chosen}>
+              <label className="body-card-main">
+                <input
+                  type="radio" name="body" value={p.id} aria-label={name}
+                  checked={p.id === chosen} onChange={() => pick(p.id)}
+                />
+                <strong>{name}</strong>
+                {/* The ways and abilities are the manifest's, not a promise of
+                    firmware: a plugin card also says it is simulator-only. */}
+                {pb.ways.map((w) => (
+                  <span key={w.source} className="way">
+                    <span className="badge">{t('sourcePlugin')}</span>
+                    <span>{(w.needs ?? []).length > 0 ? (w.needs ?? []).map((n) => t(NEED[n.part])).join(' · ') : t('bodyNeedsNothing')}</span>
+                  </span>
+                ))}
+                <span className="hint">{t('pluginOnBoard')}</span>
+                <span className="caps">
+                  {pb.capabilities.map((c) => t(CAP[c])).join(' · ')}
+                  {p.commands.length > 0 && <> · {t('pluginCommands')}: {p.commands.map((c) => c.name).join(' · ')}</>}
                 </span>
-              ))}
-              <span className="hint">{t('pluginOnBoard')}</span>
-              <span className="caps">
-                {pb.capabilities.map((c) => t(CAP[c])).join(' · ')}
-                {p.commands.length > 0 && <> · {t('pluginCommands')}: {p.commands.map((c) => c.name).join(' · ')}</>}
-              </span>
-              {/* The card is a radio's label. Adopting the plugin's examples is
-                  a per-character step like a module's, and must not also pick
-                  the body: the click is stopped before the label forwards it. */}
+              </label>
+              {/* Beside the label, not in it: the card's controls must not be
+                  part of the radio's name, and a near-miss in the wrapper's gap
+                  must not pick the body either. */}
               {p.examples.length > 0 && (
-                <span className="toggle">
+                <span className="toggle" onClick={keepCard}>
                   <button
                     type="button" disabled={installing !== null}
-                    onClick={(event) => {
-                      event.preventDefault();
-                      event.stopPropagation();
-                      addExamples({ id: p.id, examples: p.examples }, 'plugin');
-                    }}
+                    onClick={() => addExamples({ id: p.id, examples: p.examples, openedBy: 'plugin' })}
                   >
                     {t('addExamples')}
                   </button>
                 </span>
               )}
               {pendingExamples?.id === p.id && pendingExamples.openedBy === 'plugin' && (
-                <span className="toggle">
+                <span className="toggle" onClick={keepCard}>
                   <button type="button" onClick={() => adopt(p.id, pendingExamples.examples)}>
-                    {t('confirmExamples').replace('{n}', String(pendingExamples.examples.length))}
+                    {confirmCopy(pendingExamples.examples.length)}
                   </button>
                   <button type="button" className="secondary" onClick={() => adopt(p.id, [])}>
                     {t('cancel')}
                   </button>
                 </span>
               )}
-            </label>
+            </div>
           );
         })}
         {/* Under the cards: the actions are this body's, and a body of one's
