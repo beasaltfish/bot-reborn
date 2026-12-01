@@ -185,7 +185,9 @@ A protocol-3 body is told what it owns before it is sent any op. Right after
 ```
 
 `driver` and `part` are stripped: they are the brain's and the simulator's to
-read, not the bridge's. The shapes are flat arrays and flat objects, so a
+read, not the bridge's. So is every `device` resource: the bridge vocabulary is
+gpio/i2c/adc, and sending a device would make `bridge_config` refuse the whole
+table. The shapes are flat arrays and flat objects, so a
 microcontroller can walk them without allocating. The body answers
 `{ "type": "configured", "ok": true }`, or `ok: false` with a phrase the brain
 logs once and does not retry. **Only `ok: true` opens the gate**: before it
@@ -193,7 +195,7 @@ arrives an op is refused with `bridge is not configured`, and the turn's trace
 says so. A protocol-2 body never sees a `configure` and is ready as before.
 The shared C vectors in `firmware/test/brain-messages.json` now carry
 `configure` and the six `cmd` shapes, and the two parsers agree on every one.
-`configure` is carried raw: only a truncated or over-511-byte text is no
+`configure` is carried raw: only a truncated or over-4095-byte text is no
 message, because the C table does not know a resource's shape; the
 capability/channel/resource array types are `core/protocol.js`'s check before
 the frame is sent, and `bridge_config.c` repeats the resource half as it builds
